@@ -175,7 +175,7 @@ class Window(Adw.ApplicationWindow):
 
         keep_row = Adw.SwitchRow(
             title="Keep dictations on this computer",
-            subtitle="Audio, screenshots and text, in ~/.local/share/whisper-local/dictations",
+            subtitle="Audio and text, in ~/.local/share/whisper-local/dictations",
             active=config.keep_dictations,
         )
         keep_row.connect(
@@ -222,19 +222,9 @@ class Window(Adw.ApplicationWindow):
             "apply", lambda row: self._app.change_settings(admin_key=row.get_text())
         )
         group.add(self._admin_key_row)
-        self._screenshots_row = Adw.SwitchRow(
-            title="Send a screenshot of the window you dictate into",
-            active=self._app.config.screenshots,
-        )
-        self._screenshots_row.connect(
-            "notify::active",
-            lambda row, _: self._app.change_settings(screenshots=row.get_active()),
-        )
-        group.add(self._screenshots_row)
-
         self._known_row = Adw.ActionRow(
             title="Known words",
-            subtitle="Names and terms the transcription should expect, like DRY or Qwen",
+            subtitle="Names and terms to spell your way, like DRY or Qwen",
         )
         group.add(self._known_row)
         self._known_entry = Adw.EntryRow(title="Add a name or term")
@@ -250,7 +240,6 @@ class Window(Adw.ApplicationWindow):
         self._server_row.set_visible(not builtin)
         self._api_key_row.set_visible(not builtin)
         self._admin_key_row.set_visible(not builtin)
-        self._screenshots_row.set_visible(not builtin)
         self._engine_row.set_subtitle(ENGINE_STATUS.get(self._app.engine_state, "Starting…"))
 
     def _show_known_words(self) -> None:

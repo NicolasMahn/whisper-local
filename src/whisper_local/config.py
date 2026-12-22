@@ -17,14 +17,13 @@ class Config:
     api_key: str = ""
     # Lets the app start the model on a local_llm server; only sent to /admin/.
     admin_key: str = ""
-    model: str = "qwen3-omni-30b"
-    screenshots: bool = True
+    model: str = "cohere-transcribe-2"
     key: str = "right_alt" if sys.platform == "darwin" else "right_ctrl"
     hands_free_key: str = ""
     # Empty lets the model detect the language; "en", "de", ... forces one.
     language: str = ""
     sounds: bool = True
-    # Writes every recording, screenshot and transcript to disk; see archive.py.
+    # Writes every recording and transcript to disk; see archive.py.
     keep_dictations: bool = False
     vocabulary: list[str] = field(default_factory=list)
 

@@ -4,10 +4,11 @@ Each dictation becomes one folder named after the moment recording started:
 
     2026-11-15T14:03:22.123456+01:00/
         audio.wav         what the recorder captured
-        screenshot.png    the window dictated into, when one was sent
-        dictation.json    the version, settings, answers, typed text and timings
+        dictation.json    the version, settings, transcript, typed text and timings
 
 `FORMAT` changes whenever dictation.json does; folders without it are format 1.
+Up to format 3, a chat model also got a screenshot, kept as screenshot.png, and
+`spelled` held its second answer.
 """
 
 import functools
@@ -16,15 +17,14 @@ import os
 import shutil
 import subprocess
 import sys
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import datetime
 from importlib import metadata
 from pathlib import Path
 
 from whisper_local.config import Config
-from whisper_local.transcribe import ChatAnswer
 
-FORMAT = 3
+FORMAT = 4
 ARCHIVE_PATH = (
     Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
     / "whisper-local"
@@ -42,11 +42,9 @@ class Entry:
     settings: Config
     # The model the speech went to: the server's model, or the built-in file.
     model: str
-    screenshot: bytes | None = None
     silent: bool = False
-    # The model's answer to the audio alone, and its answer with the screenshot.
-    heard: ChatAnswer | None = None
-    spelled: ChatAnswer | None = None
+    # What the model wrote, before known words were corrected.
+    heard: str | None = None
     # What was to be typed, and whether it was.
     text: str | None = None
     pasted: bool = False
@@ -69,15 +67,12 @@ class Entry:
                 "engine": settings.engine,
                 "url": settings.url if settings.engine == "server" else None,
                 "model": self.model,
-                "screenshots": settings.screenshots,
                 "language": settings.language,
                 "vocabulary": settings.vocabulary,
             },
             "audio_seconds": self.audio_seconds,
-            "screenshot_sent": self.screenshot is not None,
             "silent": self.silent,
-            "heard": None if self.heard is None else asdict(self.heard),
-            "spelled": None if self.spelled is None else asdict(self.spelled),
+            "heard": self.heard,
             "text": self.text,
             "pasted": self.pasted,
             "error": self.error,
@@ -90,7 +85,7 @@ def version() -> dict:
     """The release, and the commit when running from a checkout.
 
     The commit changes with every change to the code, so each dictation can be
-    traced to the prompts and rules that produced it; `modified` means the code
+    traced to the rules that produced it; `modified` means the code
     differed from that commit.
     """
     try:
@@ -126,8 +121,6 @@ def keep(entry: Entry, root: Path = ARCHIVE_PATH) -> Path:
     partial.mkdir(mode=0o700)
     try:
         (partial / "audio.wav").write_bytes(entry.wav)
-        if entry.screenshot is not None:
-            (partial / "screenshot.png").write_bytes(entry.screenshot)
         (partial / "dictation.json").write_text(
             json.dumps(entry.to_json(), ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",

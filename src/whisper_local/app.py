@@ -36,9 +36,9 @@ class Dictation:
     one waits for the trigger keys' release.
 
     `capture` runs as each recording starts, for what can only be known then,
-    such as the window being dictated into; `transcribe` gets its result along
-    with the recording, and `finished` gets it back with the `Outcome` once
-    nothing waits for the job any more.
+    such as the time; `transcribe` gets its result along with the recording,
+    and `finished` gets it back with the `Outcome` once nothing waits for the
+    job any more.
 
     `on_state` hears "listening", "hands_free", "transcribing" or "idle"
     whenever that changes. `on_error` hears every failure. Both may be called

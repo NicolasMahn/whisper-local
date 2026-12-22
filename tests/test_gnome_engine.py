@@ -1,5 +1,4 @@
 from dataclasses import replace
-from datetime import datetime
 from types import SimpleNamespace
 
 import numpy as np
@@ -9,8 +8,7 @@ from whisper_local import config
 from whisper_local.gnome import application as gnome_app
 from whisper_local.gnome.window import ENGINE_STATUS, Window
 from whisper_local.recorder import to_wav
-from whisper_local.screenshots import Screenshots
-from whisper_local.transcribe import ChatAnswer, ChatTranscript
+from whisper_local.transcribe import TranscriptionError
 
 
 def test_builtin_transcription_uses_local_url_without_server_credentials(monkeypatch):
@@ -52,15 +50,12 @@ def test_server_transcription_preserves_model_and_credentials(monkeypatch):
     calls = []
     monkeypatch.setattr(gnome_app, "is_silent", lambda wav: False)
     monkeypatch.setattr(
-        gnome_app, "transcribe_chat", lambda wav, chosen, png: calls.append((chosen, png and png())) or ChatTranscript("", ChatAnswer(""))
+        gnome_app, "transcribe", lambda wav, chosen: calls.append(chosen) or ""
     )
-    screenshots = Screenshots()
-    request_id, pending = screenshots.ask()
-    screenshots.deliver(request_id, b"png")
 
-    app._transcribe(b"wav", gnome_app._Recording(datetime.now(), pending))
+    app._transcribe(b"wav")
 
-    assert calls == [(settings, b"png")]
+    assert calls == [settings]
 
 
 def test_engine_switch_stops_child_and_updates_lasting_problem(monkeypatch):
@@ -141,7 +136,7 @@ def test_window_hides_server_settings_for_builtin_engine():
     view = SimpleNamespace(
         _app=SimpleNamespace(config=config.Config(), engine_state="starting"),
         _server_row=Row(), _api_key_row=Row(), _admin_key_row=Row(),
-        _screenshots_row=Row(), _engine_row=Row(),
+        _engine_row=Row(),
     )
 
     Window._show_engine(view)
@@ -158,7 +153,6 @@ def test_window_hides_server_settings_for_builtin_engine():
     assert view._server_row.visible
     assert view._api_key_row.visible
     assert view._admin_key_row.visible
-    assert view._screenshots_row.visible
     assert view._engine_row.subtitle == "Ready"
 
 
@@ -167,7 +161,7 @@ def test_silent_recording_never_reaches_the_server(monkeypatch):
     app = gnome_app.Application()
     calls = []
     monkeypatch.setattr(
-        gnome_app, "transcribe_chat", lambda wav, chosen, png: calls.append(wav) or ChatTranscript("words", ChatAnswer("words"))
+        gnome_app, "transcribe", lambda wav, chosen: calls.append(wav) or "words"
     )
 
     assert app._transcribe(to_wav(np.zeros(16000, np.int16), 16000)) == ""
@@ -188,20 +182,8 @@ def test_dictation_during_a_start_fails_at_once_and_says_why(monkeypatch):
     assert gnome_app._reason(raised.value) == "omni is starting…"
 
 
-def test_screenshot_is_dropped_when_turned_off_during_a_dictation(monkeypatch):
-    monkeypatch.setattr(gnome_app.config_module, "load", lambda: config.Config(
-        engine="server", screenshots=False,
-    ))
-    app = gnome_app.Application()
-    calls = []
-    monkeypatch.setattr(gnome_app, "is_silent", lambda wav: False)
-    monkeypatch.setattr(
-        gnome_app, "transcribe_chat", lambda wav, chosen, png: calls.append(png) or ChatTranscript("", ChatAnswer(""))
+def test_too_long_recording_says_so():
+    # Resending it cannot help, unlike after any other failure of the server.
+    assert gnome_app._reason(TranscriptionError("http error", 413)) == (
+        "Recording too long for the speech server"
     )
-    screenshots = Screenshots()
-    request_id, pending = screenshots.ask()
-    screenshots.deliver(request_id, b"png")
-
-    app._transcribe(b"wav", gnome_app._Recording(datetime.now(), pending))
-
-    assert calls == [None]

@@ -1,0 +1,50 @@
+import pytest
+
+from whisper_local.known_words import correct
+
+
+@pytest.mark.parametrize("heard, known, typed", [
+    # Misheard names, also inside German compounds.
+    ("Ask Quency Omni, please.", "Qwen", "Ask Qwen Omni, please."),
+    ("Das Quen-Modell ist schnell.", "Qwen", "Das Qwen-Modell ist schnell."),
+    ("Can you ask Jeff?", "Jev", "Can you ask Jev?"),
+    ("I read what Kapathy wrote", "Karpathy", "I read what Karpathy wrote"),
+    ("Meet Anna Maier today", "Anna Mayer", "Meet Anna Mayer today"),
+    # The same letters, split or joined differently.
+    ("the open router key", "OpenRouter", "the OpenRouter key"),
+    ("push whisper local now", "whisper-local", "push whisper-local now"),
+    ("my github page", "GitHub", "my GitHub page"),
+    ("ein L L M hier", "LLM", "ein LLM hier"),
+])
+def test_known_word_is_written_as_listed(heard, known, typed):
+    assert correct(heard, [known]) == typed
+
+
+@pytest.mark.parametrize("heard, known", [
+    # Other words that look or sound close.
+    ("Hier sind die Quellen.", "Qwen"),
+    ("The Queen spoke. When? Then Gwen left.", "Qwen"),
+    ("Das ist German Code in schöner Farbe", "Gemma"),
+    ("Das ist German Code in schöner Farbe", "Codex"),
+    ("Das ist German Code in schöner Farbe", "Fable"),
+    # Ordinary words that are also names.
+    ("dry the dishes. Dry them well.", "DRY"),
+    ("let it go", "Go"),
+    ("UV light", "uv"),
+    ("open LM Studio", "LLM"),
+    # A lower-case word was not heard as a name.
+    ("he said jeff once", "Jev"),
+    # Another version, a plural, and words from two sentences.
+    ("run Gemma 3 today", "Gemma 4"),
+    ("two Qwens", "Qwen"),
+    ("It is open. Router is next.", "OpenRouter"),
+    # Without its symbols the name would be another word.
+    ("the net and vitamin C", ".NET"),
+    ("the net and vitamin C", "C++"),
+])
+def test_normal_sentence_is_left_alone(heard, known):
+    assert correct(heard, [known]) == heard
+
+
+def test_longer_known_word_goes_first():
+    assert correct("ask Quen Omni and Quen", ["Qwen", "Qwen-Omni"]) == "ask Qwen-Omni and Qwen"

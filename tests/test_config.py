@@ -103,6 +103,13 @@ def test_unknown_toml_settings_survive_load_and_save(tmp_path):
     }
 
 
+def test_setting_of_an_older_version_does_not_stop_the_app(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('model = "speech"\nscreenshots = true\n')
+
+    assert config.load(path).model == "speech"
+
+
 def test_save_replaces_config_with_private_file_even_under_open_umask(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text('api_key = "old"\n')

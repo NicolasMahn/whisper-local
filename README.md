@@ -21,37 +21,22 @@ which is much slower: a CPU engine took about 3 s per dictation on the same
 machine.
 
 Instead of the built-in engine you can choose "Server" and send each recording
-to a chat model that hears, on this computer or another one, through an
-OpenAI-compatible `/v1/chat/completions`. The author runs `qwen3-omni-30b` on
-[local_llm](https://github.com/NicolasMahn/local_llm). A dictation comes back in
-about 1 to 2 s, 87 s of speech in 8 to 20 s. Set the URL and API key in the
-window, the model name in the settings. A server that only offers
-`/v1/audio/transcriptions` no longer works here.
+to a speech model on this computer or another one, through an OpenAI-compatible
+`/v1/audio/transcriptions`. The author runs `cohere-transcribe-2` on
+[local_llm](https://github.com/NicolasMahn/local_llm). It keeps mixed German and
+English apart, leaves out most "um"s, and answers in about 0.5 s. Set the URL
+and API key in the window, the model name in the settings. Chat models that hear
+no longer work here.
 
-The model also gets a screenshot of the window you dictate into, taken as you
-press the key, so it can spell what is on your screen: it heard a spoken "Jev"
-as "Jeff" until it could read the name. The top-bar extension takes it, because
-on Wayland only GNOME Shell can capture a window without asking each time.
-
-Text on a screen can be written by anyone, and the answer gets typed into your
-window. In tests, a web page's text could otherwise make the model write out a
-command. So the recording is also sent without the screenshot, which no picture
-can influence, and that answer is what gets typed. From the screenshot's answer,
-only words it writes the same or nearly the same way are swapped in: "Jeff"
-becomes "Jev", "whisper local" becomes "whisper-local". Added words and symbols
-are dropped. A word that changes letters is swapped only for a name (capitalized
-or a known word), and never when that would change its meaning: digits stay
-("644" never becomes "664"), opposite prefixes stay ("enable" never becomes
-"disable"), and short words stay ("now" never becomes "not"). What remains is
-that a picture can change a name into a similar one. Line breaks and control
-characters are removed, so an answer cannot press Enter in a terminal.
-
-Both requests share the model, so the screenshot's is kept out of the way: the
-audio's request starts at once, without waiting for the screenshot; the
-screenshot's answer is cut off when it grows far longer than the audio's, which
-happens when the model copies text off the screen; and the paste waits for it
-only briefly after the audio's answer. Answers are streamed, so a request cut
-off this way stops on the server too.
+Cohere Transcribe takes no list of names, so it spells an unknown name by ear.
+The app puts your known words right afterwards: "Quency" becomes "Qwen", "open
+router" becomes "OpenRouter". It would rather miss a name than change a normal
+sentence. A word is changed only when it is capitalized and sounds almost the
+same, digits must match ("Gemma 3" never becomes "Gemma 4"), and acronyms are
+only put together ("L L M" becomes "LLM"), never guessed. A known word that
+sounds like another name replaces that one too: with "Jev" in the list, "Jeff"
+always becomes "Jev". Line breaks and control characters are removed, so an
+answer cannot press Enter in a terminal.
 
 With an admin key, the app starts a model that is off on a local_llm server: when
 the app starts and when you dictate. Starting takes minutes; the pill says so,
@@ -94,8 +79,7 @@ Then run `./install.sh`; it sees the binary and does the rest.
 `./uninstall.sh` removes it all and keeps your settings. It asks before
 deleting the model and binary; `--yes` deletes them without asking.
 
-Log out and back in once, so GNOME Shell loads the new extension. The same goes
-after pulling changes to it: until then, dictation works without screenshots. On a
+Log out and back in once, so GNOME Shell loads the new extension. On a
 computer with only one user account, GNOME hides Log Out from the system menu;
 run `gnome-session-quit --logout` instead.
 
@@ -150,22 +134,19 @@ creating it with mode `0600`. If you create the file by hand, run
 | `url` | `"http://localhost:8000/v1"` | Server only: the speech server, up to and including `/v1` |
 | `api_key` | `""` | Server only: sent as a Bearer token; `WHISPER_LOCAL_API_KEY` is used when the setting is absent |
 | `admin_key` | `""` | Server only: lets the app start the model on a local_llm server. Sent only to `/admin/`, and only over HTTPS or on this computer |
-| `model` | `"qwen3-omni-30b"` | Server only: the model name the server expects |
-| `screenshots` | `true` | Server only: send a screenshot of the window you dictate into |
+| `model` | `"cohere-transcribe-2"` | Server only: the model name the server expects |
 | `key` | `"right_ctrl"` | The dictation key |
 | `hands_free_key` | `""` | Empty: double-tap the dictation key; or a different key |
 | `language` | `""` | Empty: the model detects it; `"en"`, `"de"`, ... forces one |
 | `sounds` | `true` | Play the tones |
-| `keep_dictations` | `false` | Save every recording, its screenshot and the transcripts, for measuring and tuning later |
-| `vocabulary` | `[]` | Known names and terms sent as context, e.g. `["Nicolas Mahn", "Qwen", "DRY"]` |
+| `keep_dictations` | `false` | Save every recording and its transcript, for measuring and tuning later |
+| `vocabulary` | `[]` | Names and terms to spell your way, e.g. `["Nicolas Mahn", "Qwen", "DRY"]` |
 
 Keys are `right_ctrl`, `right_alt`, `right_cmd` (Right Super), `right_shift`,
 `f13`, `f14` and `f15`. Right-hand modifiers are rarely pressed alone, so
 holding one does not get in the way of typing. Changing a key restarts the app.
-Add or remove known words in the window. Both engines get them as context
-for the recording. They nudge the model toward expected spelling; they do not
-force any word into the transcript. Changes apply to the next recording
-without a restart.
+Add or remove known words in the window. The built-in engine also gets them as
+a hint before it listens. Changes apply to the next recording without a restart.
 
 ## Privacy and security
 
@@ -173,28 +154,20 @@ without a restart.
   listens only on 127.0.0.1.
 - With a server, audio goes only to the URL you configure, and nowhere else.
   Over plain HTTP on a network, anyone else on that network can read the audio,
-  the screenshots, the transcripts and the API key. Use HTTPS, or keep the server on the same
+  the transcripts and the API key. Use HTTPS, or keep the server on the same
   machine, if that matters to you.
-- With a server and `screenshots` on, each dictation also sends a picture of the
-  focused window to that URL, whatever it shows: a password manager, a bank, a
-  private chat. Turn it off in the window when that matters. Screenshots are
-  kept in memory only, unless `keep_dictations` is on. Only GNOME Shell may
-  deliver one to the app; another
-  program pretending to be the app could ask the extension for one, but programs
-  running as you can already read your keystrokes (see above).
 - Keyboard access lets every program running as you read your
   keystrokes (see above).
-- Unless `keep_dictations` is on, recordings, screenshots and transcripts are
+- Unless `keep_dictations` is on, recordings and transcripts are
   kept in memory only and never written to disk. The last transcript stays on
   the clipboard, replacing what was there.
 - With `keep_dictations` on, each dictation gets its own folder in
   `~/.local/share/whisper-local/dictations`, readable only by you:
-  `audio.wav`, `screenshot.png` when one was sent, and `dictation.json` with
-  the app's version and commit, the settings (never the keys), the model's
-  answers with and without the screenshot, what was typed, any error and how
-  long each step took. Folders are written after the paste, so keeping them
-  never delays the text. Those screenshots show whatever was on
-  screen, so treat the folder like the passwords and chats it may contain.
+  `audio.wav`, and `dictation.json` with the app's version and commit, the
+  settings (never the keys), the model's transcript, what was typed, any error
+  and how long each step took. Folders are written after the paste, so keeping
+  them never delays the text. Folders from before 2026-12-22 can also hold a
+  `screenshot.png` of whatever was on screen, passwords and chats included.
   Nothing is ever deleted; remove old folders yourself.
 
 ## Development
@@ -203,9 +176,9 @@ without a restart.
     uv run pytest
 
 The tests cover press, release, cancel, hands-free, audio levels, WAV encoding,
-the config, the requests to the server, starting a model on it, and the engine's
-start, restart and stop. Check the GNOME window, extension
-and pill by hand after changing them.
+the config, the requests to the server, starting a model on it, known words, and
+the engine's start, restart and stop. Check the GNOME window, extension and pill
+by hand after changing them.
 
 ## License
 

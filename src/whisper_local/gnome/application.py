@@ -15,17 +15,11 @@ from whisper_local import archive, cues, linux
 from whisper_local import config as config_module
 from whisper_local.app import Dictation, Outcome, start_worker
 from whisper_local.engine import MODEL_NAME, Engine, installed_paths
+from whisper_local.known_words import correct
 from whisper_local.platform import KEYS
 from whisper_local.recorder import Recorder, is_silent
-from whisper_local.screenshots import PendingScreenshot, Screenshots
 from whisper_local.server_model import ServerModel
-from whisper_local.transcribe import (
-    ChatAnswer,
-    ChatTranscript,
-    TranscriptionError,
-    transcribe,
-    transcribe_chat,
-)
+from whisper_local.transcribe import TranscriptionError, transcribe
 
 from .service import Service
 from .window import KEYBOARD_PROBLEM, Window
@@ -53,7 +47,6 @@ class _Recording:
     """What a recording carries from its start to after its paste."""
 
     started: datetime
-    screenshot: PendingScreenshot | None = None
     # Filled in during transcription when the dictation is to be kept.
     entry: archive.Entry | None = None
 
@@ -72,10 +65,10 @@ def _reason(error: Exception) -> str:
             return "Speech model not available"
         if status in (401, 403):
             return "Speech server rejected the key"
+        if status == 413:
+            return "Recording too long for the speech server"
         if status is not None:
             return "Speech server failed"
-        if error.category == "ran on":
-            return "Speech model's answer ran too long"
         if error.category == "unexpected response":
             return "Speech server sent an unexpected response"
         if error.category == "redirect rejected":
@@ -118,7 +111,6 @@ class Application(Adw.Application):
         self._lasting_problem = ""
         self._engine_problem = ""
         self._engine: Engine | ServerModel | None = None
-        self._screenshots = Screenshots()
         # Writing to disk must not hold up the paste.
         self._archive_writer = ThreadPoolExecutor(max_workers=1)
         self._archive_root = archive.ARCHIVE_PATH
@@ -300,19 +292,7 @@ class Application(Adw.Application):
             _on_main_loop(setattr, self, "_listening", False)
 
     def _capture(self) -> _Recording:
-        recording = _Recording(started=datetime.now().astimezone())
-        if self.config.engine == "server" and self.config.screenshots:
-            # The focused window now is the one dictated into.
-            request_id, recording.screenshot = self._screenshots.ask()
-            _on_main_loop(self._request_screenshot, request_id)
-        return recording
-
-    def _request_screenshot(self, request_id: int) -> None:
-        if self._service is not None:
-            self._service.request_screenshot(request_id)
-
-    def screenshot_delivered(self, request_id: int, png: bytes) -> None:
-        self._screenshots.deliver(request_id, png)
+        return _Recording(started=datetime.now().astimezone())
 
     def _transcribe(self, wav: bytes, recording: _Recording | None = None) -> str:
         # Reads self.config per call so changed settings apply without a restart.
@@ -328,7 +308,7 @@ class Application(Adw.Application):
             recording.entry = entry
         began = time.monotonic()
         try:
-            entry.text = self._transcribe_entry(entry, settings, recording.screenshot)
+            entry.text = self._transcribe_entry(entry, settings)
         except Exception as error:
             entry.error = _reason(error)
             raise
@@ -351,20 +331,17 @@ class Application(Adw.Application):
         entry.seconds["paste"] = _rounded(outcome.paste)
         self._archive_writer.submit(archive.keep_quietly, entry, self._archive_root)
 
-    def _transcribe_entry(
-        self,
-        entry: archive.Entry,
-        settings: config_module.Config,
-        screenshot: PendingScreenshot | None,
-    ) -> str:
-        wav = entry.wav
-        if is_silent(wav):
+    def _transcribe_entry(self, entry: archive.Entry, settings: config_module.Config) -> str:
+        if is_silent(entry.wav):
             entry.silent = True
             return ""
         if settings.engine == "server":
-            transcript = self._transcribe_on_server(wav, screenshot, entry)
-            entry.heard, entry.spelled = transcript.heard, transcript.spelled
-            return transcript.text
+            entry.heard = self._transcribe_on_server(entry.wav, settings)
+        else:
+            entry.heard = self._transcribe_here(entry.wav, settings)
+        return correct(entry.heard, settings.vocabulary)
+
+    def _transcribe_here(self, wav: bytes, settings: config_module.Config) -> str:
         engine = self._engine
         # The engine changes just after the settings when they are switched.
         if (
@@ -374,36 +351,16 @@ class Application(Adw.Application):
             or engine.url is None
         ):
             raise TranscriptionError("unreachable")
-        settings = replace(settings, url=engine.url, api_key="", model="whisper")
-        began = time.monotonic()
-        text = transcribe(wav, settings)
-        entry.heard = ChatAnswer(text, seconds=_rounded(time.monotonic() - began))
-        return text
+        return transcribe(wav, replace(settings, url=engine.url, api_key="", model="whisper"))
 
-    def _transcribe_on_server(
-        self, wav: bytes, pending: PendingScreenshot | None, entry: archive.Entry
-    ) -> ChatTranscript:
+    def _transcribe_on_server(self, wav: bytes, settings: config_module.Config) -> str:
         model = self._engine if isinstance(self._engine, ServerModel) else None
         if model is not None and model.state != "ready":
             model.recheck()
             if not model.wait_ready():
                 raise _ModelUnavailable(model.problem or "Speech model not available")
-
-        def screenshot() -> bytes | None:
-            began = time.monotonic()
-            png = pending.wait()
-            entry.seconds["screenshot_wait"] = _rounded(time.monotonic() - began)
-            # The setting may have been turned off during the wait.
-            if not self.config.screenshots:
-                return None
-            entry.screenshot = png
-            return png
-
-        settings = self.config
         try:
-            return transcribe_chat(
-                wav, settings, screenshot if pending is not None and settings.screenshots else None
-            )
+            return transcribe(wav, settings)
         except TranscriptionError as error:
             # The model may have gone away since it was last seen.
             if model is not None and (

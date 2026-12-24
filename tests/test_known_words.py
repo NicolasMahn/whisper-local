@@ -5,7 +5,7 @@ from whisper_local.known_words import correct
 
 @pytest.mark.parametrize("heard, known, typed", [
     # Misheard names, also inside German compounds.
-    ("Ask Quency Omni, please.", "Qwen", "Ask Qwen Omni, please."),
+    ("Ask Quen Omni, please.", "Qwen", "Ask Qwen Omni, please."),
     ("Das Quen-Modell ist schnell.", "Qwen", "Das Qwen-Modell ist schnell."),
     ("Can you ask Jeff?", "Jev", "Can you ask Jev?"),
     ("Meet Anna Maier today", "Anna Mayer", "Meet Anna Mayer today"),
@@ -35,6 +35,7 @@ def test_known_word_is_written_as_listed(heard, known, typed):
     ("he said jeff once", "Jev"),
     # Capitalized words that differ from a name by a letter or two.
     ("Gibt es Tests?", "Git"),
+    ("Der Markt ist offen.", "Marc"),
     ("Hier sind die Codes.", "Codex"),
     ("Die Sonne scheint.", "Sonnet"),
     ("Check the OpenAPI file", "OpenAI"),

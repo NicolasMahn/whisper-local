@@ -29,16 +29,16 @@ and API key in the window, the model name in the settings. Chat models that hear
 no longer work here.
 
 Cohere Transcribe takes no list of names, so it spells an unknown name by ear.
-The app puts your known words right afterwards: "Quency" becomes "Qwen", "open
+The app puts your known words right afterwards: "Quen" becomes "Qwen", "open
 router" becomes "OpenRouter". It would rather miss a name than change a normal
 sentence. A misheard word is changed only when it is capitalized and sounds the
-same, apart from a short wrong end; digits must match ("Gemma 3" never becomes
-"Gemma 4"), and acronyms are only put together ("L L M" becomes "LLM"), never
-guessed. A name made of ordinary words is joined wherever they meet: with
-"OneNote" in the list, "one note" becomes "OneNote". A known word that
-sounds like another name replaces that one too: with "Jev" in the list, "Jeff"
-always becomes "Jev", unless "Jeff" is listed too. Line breaks and control characters are removed, so an
-answer cannot press Enter in a terminal.
+same, digits must match ("Gemma 3" never becomes "Gemma 4"), and acronyms are
+only put together ("L L M" becomes "LLM"), never guessed. A name made of
+ordinary words is joined wherever they meet: with "OneNote" in the list, "one
+note" becomes "OneNote". A known word that sounds like another name or word
+replaces that one too: with "Jev" in the list, "Jeff" always becomes "Jev",
+unless "Jeff" is listed too. Line breaks and control characters are removed, so
+an answer cannot press Enter in a terminal.
 
 With an admin key, the app starts a model that is off on a local_llm server: when
 the app starts and when you dictate. Starting takes minutes; the pill says so,

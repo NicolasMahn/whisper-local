@@ -1,7 +1,7 @@
 """Write names and terms the way the user listed them.
 
 A pure speech model takes no hints, so it spells an unknown name by ear:
-"Quency" for "Qwen". Nothing here can check what was really said, so a missed
+"Quen" for "Qwen". Nothing here can check what was really said, so a missed
 name is the accepted price of leaving normal sentences alone.
 """
 
@@ -87,21 +87,12 @@ def _is_misheard(heard: str, term: str) -> bool:
     # Acronyms are too short to compare: "LM" is not a misheard "LLM".
     if term.isupper() or heard.isupper():
         return False
-    # "Quen3" is more than "Qwen", and "Qwens" is a plural.
-    if _digits(heard) != _digits(term) or _letters(heard).startswith(_letters(term)):
-        return False
-    ours, theirs = _sound(heard), _sound(term)
-    # The name must be there in full, with at most a short wrong end: "Quency" for
-    # "Qwen". Anything looser swaps real words, such as "Gibt" for "Git".
-    return ours.startswith(theirs) and 2 * len(ours) <= 3 * len(theirs)
+    # Anything looser swaps real words, such as "Gibt" for "Git" or "Markt" for "Marc".
+    return _sound(heard) == _sound(term)
 
 
 def _letters(text: str) -> str:
     return "".join(character for character in text.casefold() if character.isalnum())
-
-
-def _digits(text: str) -> str:
-    return "".join(character for character in text if character.isdigit())
 
 
 def _sound(text: str) -> str:

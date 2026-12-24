@@ -66,7 +66,7 @@ def kept(app, tmp_path) -> list[dict]:
 def test_dictation_is_kept_only_after_its_paste(monkeypatch, tmp_path):
     app = server_app(
         monkeypatch, tmp_path,
-        lambda wav, settings: "Ask Quency",
+        lambda wav, settings: "Ask Quen",
         keep_dictations=True, vocabulary=["Qwen"],
     )
     started = recording()
@@ -76,7 +76,7 @@ def test_dictation_is_kept_only_after_its_paste(monkeypatch, tmp_path):
     app._finished(started, Outcome(True, None, 0.01, 0.25, 0.05))
 
     [record] = kept(app, tmp_path)
-    assert (record["heard"], record["text"]) == ("Ask Quency", "Ask Qwen")
+    assert (record["heard"], record["text"]) == ("Ask Quen", "Ask Qwen")
     assert record["pasted"] is True
     assert (record["seconds"]["key_release_wait"], record["seconds"]["paste"]) == (0.25, 0.05)
 

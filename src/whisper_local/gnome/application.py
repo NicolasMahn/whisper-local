@@ -65,8 +65,6 @@ def _reason(error: Exception) -> str:
             return "Speech model not available"
         if status in (401, 403):
             return "Speech server rejected the key"
-        if status == 413:
-            return "Recording too long for the speech server"
         if status is not None:
             return "Speech server failed"
         if error.category == "unexpected response":
@@ -337,9 +335,10 @@ class Application(Adw.Application):
             return ""
         if settings.engine == "server":
             entry.heard = self._transcribe_on_server(entry.wav, settings)
-        else:
-            entry.heard = self._transcribe_here(entry.wav, settings)
-        return correct(entry.heard, settings.vocabulary)
+            return correct(entry.heard, settings.vocabulary)
+        # The built-in engine was given the known words as a hint.
+        entry.heard = self._transcribe_here(entry.wav, settings)
+        return entry.heard
 
     def _transcribe_here(self, wav: bytes, settings: config_module.Config) -> str:
         engine = self._engine

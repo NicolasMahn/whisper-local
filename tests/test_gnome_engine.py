@@ -8,7 +8,6 @@ from whisper_local import config
 from whisper_local.gnome import application as gnome_app
 from whisper_local.gnome.window import ENGINE_STATUS, Window
 from whisper_local.recorder import to_wav
-from whisper_local.transcribe import TranscriptionError
 
 
 def test_builtin_transcription_uses_local_url_without_server_credentials(monkeypatch):
@@ -180,10 +179,3 @@ def test_dictation_during_a_start_fails_at_once_and_says_why(monkeypatch):
         app._transcribe(b"wav")
 
     assert gnome_app._reason(raised.value) == "omni is starting…"
-
-
-def test_too_long_recording_says_so():
-    # Resending it cannot help, unlike after any other failure of the server.
-    assert gnome_app._reason(TranscriptionError("http error", 413)) == (
-        "Recording too long for the speech server"
-    )

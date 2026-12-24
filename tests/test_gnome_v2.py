@@ -127,6 +127,16 @@ def test_application_transcribes_with_current_vocabulary(monkeypatch):
     assert calls == [["Qwen"], ["Nicolas Mahn"]]
 
 
+def test_known_words_are_corrected_in_server_answers(monkeypatch):
+    monkeypatch.setattr(gnome_app, "is_silent", lambda wav: False)
+    monkeypatch.setattr(gnome_app, "transcribe", lambda wav, settings: "Ask Quen.")
+    monkeypatch.setattr(gnome_app.config_module, "load", config.Config)
+    app = gnome_app.Application()
+    app.config = config.Config(engine="server", vocabulary=["Qwen"])
+
+    assert app._transcribe(b"wav") == "Ask Qwen."
+
+
 def test_failure_log_omits_exception_text(monkeypatch, capsys):
     monkeypatch.setattr(gnome_app.config_module, "load", config.Config)
     app = gnome_app.Application()

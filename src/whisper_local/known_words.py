@@ -6,17 +6,12 @@ name is the accepted price of leaving normal sentences alone.
 """
 
 import re
-from difflib import SequenceMatcher
 
 _WORD = re.compile(r"\w+")
 # What may stand between the words of one name: "Open Router", "whisper-local".
 _JOINT = r"[ \-]"
 # "C++" or ".NET" would be looked for as "C" and "net", which are other words.
 _CORRECTABLE = re.compile(r"\w(?:[\w .\-]*\w)?")
-_SIMILAR_SOUND = 0.85
-# Enough when the name is all there and only its end is wrong: "Quency" for
-# "Qwen". Elsewhere it would also turn the German "Quellen" into "Qwen".
-_SIMILAR_START = 0.8
 # Letters that sound alike in English or German. Order matters.
 _SOUNDS = tuple((re.compile(letters), sound) for letters, sound in (
     (r"ph|v", "f"),
@@ -35,10 +30,11 @@ _SOUNDS = tuple((re.compile(letters), sound) for letters, sound in (
 
 def correct(text: str, known: list[str]) -> str:
     """`text`, with known words that were split or misheard put right."""
+    listed = {word for term in known for word in _WORD.findall(term)}
     # Longest first, so "Qwen Omni" is tried before "Qwen".
     for term in sorted(known, key=len, reverse=True):
         if _CORRECTABLE.fullmatch(term):
-            text = _correct_misheard(_correct_split(text, term), term)
+            text = _correct_misheard(_correct_split(text, term), term, listed)
     return text
 
 
@@ -57,20 +53,25 @@ def _is_same_name(heard: str, term: str) -> bool:
     if term.isupper():
         return heard.isupper()  # "Dry your hands" is not about DRY.
     if any(character.isupper() for character in term[1:]):
-        return True  # No other word is written like "GitHub".
+        return True  # "GitHub" is hardly ever two ordinary words.
     if heard.casefold() == term.casefold():
         return False  # "go" may be the verb, not Go.
     return term.islower() or not heard.islower()
 
 
-def _correct_misheard(text: str, term: str) -> str:
+def _correct_misheard(text: str, term: str, listed: set[str]) -> str:
     size = len(_WORD.findall(term))
     words = list(_WORD.finditer(text))
     pieces, position, index = [], 0, 0
     while index + size <= len(words):
         start, end = words[index].start(), words[index + size - 1].end()
         heard = text[start:end]
-        if re.fullmatch(rf"\w+(?:{_JOINT}\w+)*", heard) and _is_misheard(heard, term):
+        if (
+            re.fullmatch(rf"\w+(?:{_JOINT}\w+)*", heard)
+            # With "Jeff" and "Jev" both listed, "Jeff" is right as it is.
+            and not listed.issuperset(_WORD.findall(heard))
+            and _is_misheard(heard, term)
+        ):
             pieces += [text[position:start], term]
             position = end
             index += size
@@ -86,15 +87,13 @@ def _is_misheard(heard: str, term: str) -> bool:
     # Acronyms are too short to compare: "LM" is not a misheard "LLM".
     if term.isupper() or heard.isupper():
         return False
-    # "Gemma 3" is not a misheard "Gemma 4", and "Qwens" is a plural.
+    # "Quen3" is more than "Qwen", and "Qwens" is a plural.
     if _digits(heard) != _digits(term) or _letters(heard).startswith(_letters(term)):
         return False
     ours, theirs = _sound(heard), _sound(term)
-    similarity = SequenceMatcher(None, ours, theirs, autojunk=False).ratio()
-    return ours[0] == theirs[0] and (
-        similarity >= _SIMILAR_SOUND
-        or (similarity >= _SIMILAR_START and ours.startswith(theirs))
-    )
+    # The name must be there in full, with at most a short wrong end: "Quency" for
+    # "Qwen". Anything looser swaps real words, such as "Gibt" for "Git".
+    return ours.startswith(theirs) and 2 * len(ours) <= 3 * len(theirs)
 
 
 def _letters(text: str) -> str:

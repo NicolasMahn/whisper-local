@@ -8,7 +8,6 @@ from whisper_local.known_words import correct
     ("Ask Quency Omni, please.", "Qwen", "Ask Qwen Omni, please."),
     ("Das Quen-Modell ist schnell.", "Qwen", "Das Qwen-Modell ist schnell."),
     ("Can you ask Jeff?", "Jev", "Can you ask Jev?"),
-    ("I read what Kapathy wrote", "Karpathy", "I read what Karpathy wrote"),
     ("Meet Anna Maier today", "Anna Mayer", "Meet Anna Mayer today"),
     # The same letters, split or joined differently.
     ("the open router key", "OpenRouter", "the OpenRouter key"),
@@ -34,8 +33,15 @@ def test_known_word_is_written_as_listed(heard, known, typed):
     ("open LM Studio", "LLM"),
     # A lower-case word was not heard as a name.
     ("he said jeff once", "Jev"),
+    # Capitalized words that differ from a name by a letter or two.
+    ("Gibt es Tests?", "Git"),
+    ("Hier sind die Codes.", "Codex"),
+    ("Die Sonne scheint.", "Sonnet"),
+    ("Check the OpenAPI file", "OpenAI"),
+    ("Ask Christian Huber", "Christian Weber"),
     # Another version, a plural, and words from two sentences.
     ("run Gemma 3 today", "Gemma 4"),
+    ("run Quen3 today", "Qwen"),
     ("two Qwens", "Qwen"),
     ("It is open. Router is next.", "OpenRouter"),
     # Without its symbols the name would be another word.
@@ -44,6 +50,10 @@ def test_known_word_is_written_as_listed(heard, known, typed):
 ])
 def test_normal_sentence_is_left_alone(heard, known):
     assert correct(heard, [known]) == heard
+
+
+def test_listed_word_is_not_replaced_by_another():
+    assert correct("ask Jeff and Jev", ["Jeff", "Jev"]) == "ask Jeff and Jev"
 
 
 def test_longer_known_word_goes_first():

@@ -31,11 +31,13 @@ no longer work here.
 Cohere Transcribe takes no list of names, so it spells an unknown name by ear.
 The app puts your known words right afterwards: "Quency" becomes "Qwen", "open
 router" becomes "OpenRouter". It would rather miss a name than change a normal
-sentence. A word is changed only when it is capitalized and sounds almost the
-same, digits must match ("Gemma 3" never becomes "Gemma 4"), and acronyms are
-only put together ("L L M" becomes "LLM"), never guessed. A known word that
+sentence. A misheard word is changed only when it is capitalized and sounds the
+same, apart from a short wrong end; digits must match ("Gemma 3" never becomes
+"Gemma 4"), and acronyms are only put together ("L L M" becomes "LLM"), never
+guessed. A name made of ordinary words is joined wherever they meet: with
+"OneNote" in the list, "one note" becomes "OneNote". A known word that
 sounds like another name replaces that one too: with "Jev" in the list, "Jeff"
-always becomes "Jev". Line breaks and control characters are removed, so an
+always becomes "Jev", unless "Jeff" is listed too. Line breaks and control characters are removed, so an
 answer cannot press Enter in a terminal.
 
 With an admin key, the app starts a model that is off on a local_llm server: when
@@ -145,8 +147,8 @@ creating it with mode `0600`. If you create the file by hand, run
 Keys are `right_ctrl`, `right_alt`, `right_cmd` (Right Super), `right_shift`,
 `f13`, `f14` and `f15`. Right-hand modifiers are rarely pressed alone, so
 holding one does not get in the way of typing. Changing a key restarts the app.
-Add or remove known words in the window. The built-in engine also gets them as
-a hint before it listens. Changes apply to the next recording without a restart.
+Add or remove known words in the window. The built-in engine gets them as a hint
+before it listens, a server's answer is corrected afterwards. Changes apply to the next recording without a restart.
 
 ## Privacy and security
 

@@ -87,6 +87,9 @@ def _is_misheard(heard: str, term: str) -> bool:
     # Acronyms are too short to compare: "LM" is not a misheard "LLM".
     if term.isupper() or heard.isupper():
         return False
+    # A longer spelling is another word: "Dann" is not a misheard "Dan".
+    if _letters(heard).startswith(_letters(term)):
+        return False
     # Anything looser swaps real words, such as "Gibt" for "Git" or "Markt" for "Marc".
     return _sound(heard) == _sound(term)
 

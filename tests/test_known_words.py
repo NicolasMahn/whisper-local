@@ -36,6 +36,7 @@ def test_known_word_is_written_as_listed(heard, known, typed):
     # Capitalized words that differ from a name by a letter or two.
     ("Gibt es Tests?", "Git"),
     ("Der Markt ist offen.", "Marc"),
+    ("Dann machen wir das.", "Dan"),
     ("Hier sind die Codes.", "Codex"),
     ("Die Sonne scheint.", "Sonnet"),
     ("Check the OpenAPI file", "OpenAI"),

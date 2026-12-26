@@ -36,6 +36,7 @@ from typing import IO, BinaryIO
 import numpy as np
 
 from whisper_local.config import Config
+from whisper_local.recorder import to_wav
 
 FORMAT = 5
 ARCHIVE_PATH = (
@@ -124,8 +125,8 @@ class Recording:
     """Writes one dictation to its folder, on a thread of its own.
 
     The folder appears with the first sound, so a microphone that never starts
-    leaves nothing behind. `on_error` hears once, from that thread, if the sound
-    cannot be saved.
+    leaves nothing behind. `on_error` hears, from any thread, each time the
+    sound cannot be saved.
     """
 
     def __init__(
@@ -141,10 +142,13 @@ class Recording:
         self._on_error = on_error
         self._samplerate = samplerate
         self._sound: queue.Queue[np.ndarray | None] = queue.Queue()
+        # Kept until the end, in case saving it live fails.
+        self._heard: list[np.ndarray] = []
         self._thread: threading.Thread | None = None
 
     def write(self, samples: np.ndarray) -> None:
         """Take in sound without waiting for the disk."""
+        self._heard.append(samples)
         self._sound.put(samples)
         if self._thread is None:
             self._thread = threading.Thread(target=self._save, daemon=True, name="save-recording")
@@ -152,22 +156,26 @@ class Recording:
 
     def close(self) -> bool:
         """Wait until all sound is on disk; False if there is none or it failed."""
+        self._stop_saving()
+        if self._heard and not self.saved:
+            # The disk may only have been in trouble for a moment.
+            self._save_whole()
+        return self.saved
+
+    def _stop_saving(self) -> None:
         if self._thread is not None:
             self._sound.put(None)
             self._thread.join()
-        return self.saved
 
-    def save_whole(self, wav: bytes) -> bool:
-        """Try once more with the complete recording, if saving it live failed."""
-        if self._thread is None:
-            return False  # The microphone gave no sound at all.
+    def _save_whole(self) -> None:
         try:
             self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            wav = to_wav(np.concatenate(self._heard), self._samplerate)
             _replace(self.folder / "audio.wav", wav)
+            _sync_directory(self.folder.parent)
             self.saved = True
         except OSError as error:
             self._on_error(error)
-        return self.saved
 
     def finish(self) -> None:
         """Record how the dictation went."""
@@ -177,7 +185,7 @@ class Recording:
 
     def discard(self) -> None:
         """Remove a press too short to hold speech."""
-        self.close()
+        self._stop_saving()
         shutil.rmtree(self.folder, ignore_errors=True)
 
     def _save(self) -> None:
@@ -208,11 +216,12 @@ class Recording:
                 described = True
                 try:
                     _write_record(self.folder, self.entry.to_json())
-                    # A power cut must not take the folder's own name either.
-                    _sync_directory(self.folder.parent)
                 except Exception:
                     # `finish` writes it again; the sound must go on.
                     print("whisper-local: could not describe a recording", file=sys.stderr)
+                # A power cut must not take the names of the files either.
+                _sync_directory(self.folder)
+                _sync_directory(self.folder.parent)
             # A power cut loses what only the kernel has, so at most a second.
             if audio.tell() - synced >= self._samplerate:
                 _sync(file)
@@ -264,8 +273,9 @@ def untranscribed(
     """Folders whose speech never became text, oldest first.
 
     One without an error is still being worked on, unless it is from `before`
-    this process started: then the app died on it. `to_server` leaves out what
-    was spoken to the built-in engine, which promised to keep it on this computer.
+    this process started: then the app died on it. `to_server` leaves out
+    what may have been spoken to the built-in engine, which promised to keep it on
+    this computer.
     """
     found = []
     for audio in root.glob("*/audio.wav"):
@@ -277,7 +287,7 @@ def untranscribed(
         record = _read_record(folder)
         if record.get("text") is not None or record.get("silent") or record.get("cancelled"):
             continue
-        if to_server and (record.get("settings") or {}).get("engine") == "builtin":
+        if to_server and (record.get("settings") or {}).get("engine") != "server":
             continue
         if record.get("error") or recorded_at < before:
             found.append((recorded_at, folder))

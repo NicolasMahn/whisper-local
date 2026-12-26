@@ -312,7 +312,7 @@ class Application(Adw.Application):
 
     def _transcribe(self, wav: bytes, recording: archive.Recording) -> str:
         # On disk first: whatever happens from here on, the speech is safe.
-        saved = recording.close() or recording.save_whole(wav)
+        saved = recording.close()
         entry = recording.entry
         began = time.monotonic()
         try:
@@ -366,15 +366,18 @@ class Application(Adw.Application):
 
         It is not pasted: by now another window may have the focus.
         """
+        # The same ones throughout: switching to a server halfway must not send it
+        # what was spoken to the built-in engine.
+        settings = self.config
         recovered = failed = 0
         for folder in archive.untranscribed(
-            self._started, self._archive_root, to_server=self.config.engine == "server"
+            self._started, self._archive_root, to_server=settings.engine == "server"
         ):
             try:
                 wav = (folder / "audio.wav").read_bytes()
                 heard, text = "", ""
                 if not is_silent(wav):
-                    heard, text = self._recognise(wav, self.config, recheck=False)
+                    heard, text = self._recognise(wav, settings, recheck=False)
                 archive.add_text(folder, heard, text)
             except Exception as error:
                 # One bad recording must not keep the others from their turn.

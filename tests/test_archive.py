@@ -98,7 +98,7 @@ def test_unwritable_disk_is_reported(tmp_path):
     recording.write(SPEECH)
 
     assert not recording.close()
-    assert len(errors) == 1
+    assert len(errors) == 2  # Live, and once more at the end.
 
 
 def test_version_names_the_commit_of_a_checkout():
@@ -194,7 +194,7 @@ def test_every_recovered_text_stays_in_the_list(make_app, tmp_path):
     texts = iter(range(9))
     app = make_app(lambda wav, settings: f"text {next(texts)}")
     for minute in range(9):
-        leave_untranscribed(tmp_path, minute)
+        leave_untranscribed(tmp_path, minute, settings={"engine": "server"})
 
     app._recover()
 
@@ -222,29 +222,48 @@ def test_sound_is_saved_even_if_its_description_cannot_be(monkeypatch, tmp_path)
     assert np.array_equal(samples_in(recording.folder), np.concatenate([SPEECH] * 3))
 
 
-def test_whole_recording_is_saved_after_live_saving_failed(make_app, monkeypatch):
-    app = make_app(lambda wav, settings: "hello")
-    warnings = []
-    app._warn_not_saved = lambda: warnings.append("not saved")
-
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_whole_recording_is_saved_after_live_saving_failed(make_app, monkeypatch, cancelled):
     def fail(self, file, audio):
         raise OSError("disk trouble")
 
     monkeypatch.setattr(archive.Recording, "_save_sound", fail)
+    app = make_app(lambda wav, settings: "hello")
+    warnings = []
+    app._warn_not_saved = lambda: warnings.append("not saved")
     wav, recording = record(app)
 
-    app._transcribe(wav, recording)
+    if cancelled:
+        finished(app, recording, Outcome(False, dropped="cancelled"))
+    else:
+        app._transcribe(wav, recording)
 
     assert warnings == ["not saved"]
     assert np.array_equal(samples_in(recording.folder), SPEECH)
 
 
+def test_switching_to_a_server_halfway_does_not_send_it_builtin_speech(make_app, tmp_path):
+    app = make_app(lambda wav, settings: pytest.fail("left the computer"))
+    app.config = config.Config(engine="builtin")
+    for minute in range(2):
+        leave_untranscribed(tmp_path, minute, settings={"engine": "builtin"}, error="failed")
+
+    def here(wav, settings):
+        app.config = config.Config(engine="server")
+        return "hello"
+
+    app._transcribe_here = here
+
+    app._recover()
+
+    assert list(app.recent) == ["hello", "hello"]
+
+
 def test_one_bad_recording_does_not_block_the_others(make_app, tmp_path):
     app = make_app(lambda wav, settings: "hello")
-    for minute, content in ((1, b"not audio"), (2, to_wav(SPEECH, 16_000))):
-        folder = tmp_path / STARTED.replace(minute=minute).isoformat()
-        folder.mkdir()
-        (folder / "audio.wav").write_bytes(content)
+    for minute in (1, 2):
+        leave_untranscribed(tmp_path, minute, settings={"engine": "server"})
+    (tmp_path / STARTED.replace(minute=1).isoformat() / "audio.wav").write_bytes(b"not audio")
 
     app._recover()
 

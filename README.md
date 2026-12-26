@@ -114,13 +114,14 @@ in normal text fields.
   a pause, because servers refuse long ones.
 - No recording is lost. Sound is written to disk while you speak. If the model
   fails or the computer crashes, the recording is transcribed later by itself, and
-  a notification says that the text is in the window. Cancelled recordings are not
+  a notification says that the text is in the window. What you said to the
+  built-in engine is never sent to a server later. Cancelled recordings are not
   transcribed, but their audio is kept.
 - The pill shows the sound level while listening, a busy animation while the
   text is being prepared, and the reason when something fails. Failures also
   play two low tones.
 - Text arrives in the order it was spoken and stays on the clipboard afterwards.
-- The window keeps the five most recent transcripts, so you can copy one again.
+- The window keeps the five most recent transcripts, and recovered ones on top, so you can copy one again.
 - The microphone is open only while recording, so the system's microphone
   indicator shows when it listens.
 

@@ -23,6 +23,7 @@ import os
 import queue
 import shutil
 import subprocess
+import sys
 import threading
 import wave
 from collections.abc import Callable
@@ -107,7 +108,7 @@ def version() -> dict:
         try:
             commit = _git("rev-parse", "--short=12", "HEAD")
             modified = bool(_git("status", "--porcelain", "--untracked-files=no", "--", "src"))
-        except (OSError, subprocess.CalledProcessError):
+        except (OSError, subprocess.SubprocessError):
             pass
     return {"whisper_local": release, "commit": commit, "modified": modified}
 
@@ -156,6 +157,18 @@ class Recording:
             self._thread.join()
         return self.saved
 
+    def save_whole(self, wav: bytes) -> bool:
+        """Try once more with the complete recording, if saving it live failed."""
+        if self._thread is None:
+            return False  # The microphone gave no sound at all.
+        try:
+            self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _replace(self.folder / "audio.wav", wav)
+            self.saved = True
+        except OSError as error:
+            self._on_error(error)
+        return self.saved
+
     def finish(self) -> None:
         """Record how the dictation went."""
         self.close()
@@ -192,8 +205,14 @@ class Recording:
             file.flush()
             self.entry.audio_seconds = round(audio.tell() / self._samplerate, 3)
             if not described:
-                _write_record(self.folder, self.entry.to_json())
                 described = True
+                try:
+                    _write_record(self.folder, self.entry.to_json())
+                    # A power cut must not take the folder's own name either.
+                    _sync_directory(self.folder.parent)
+                except Exception:
+                    # `finish` writes it again; the sound must go on.
+                    print("whisper-local: could not describe a recording", file=sys.stderr)
             # A power cut loses what only the kernel has, so at most a second.
             if audio.tell() - synced >= self._samplerate:
                 _sync(file)
@@ -205,12 +224,30 @@ def _sync(file: IO) -> None:
     os.fsync(file.fileno())
 
 
+def _sync_directory(directory: Path) -> None:
+    descriptor = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _replace(path: Path, content: bytes) -> None:
+    """Write a file so that a failure leaves the one that was there."""
+    temporary = path.with_name(f".{path.name}")
+    try:
+        with open(temporary, "wb") as file:
+            file.write(content)
+            _sync(file)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    _sync_directory(path.parent)
+
+
 def _write_record(folder: Path, record: dict) -> None:
-    temporary = folder / ".dictation.json"
-    with open(temporary, "w", encoding="utf-8") as file:
-        file.write(json.dumps(record, ensure_ascii=False, indent=2) + "\n")
-        _sync(file)
-    temporary.replace(folder / "dictation.json")
+    text = json.dumps(record, ensure_ascii=False, indent=2) + "\n"
+    _replace(folder / "dictation.json", text.encode())
 
 
 def _read_record(folder: Path) -> dict:
@@ -221,11 +258,14 @@ def _read_record(folder: Path) -> dict:
     return record if isinstance(record, dict) else {}
 
 
-def untranscribed(before: datetime, root: Path = ARCHIVE_PATH) -> list[Path]:
+def untranscribed(
+    before: datetime, root: Path = ARCHIVE_PATH, *, to_server: bool = False
+) -> list[Path]:
     """Folders whose speech never became text, oldest first.
 
     One without an error is still being worked on, unless it is from `before`
-    this process started: then the app died on it.
+    this process started: then the app died on it. `to_server` leaves out what
+    was spoken to the built-in engine, which promised to keep it on this computer.
     """
     found = []
     for audio in root.glob("*/audio.wav"):
@@ -237,6 +277,8 @@ def untranscribed(before: datetime, root: Path = ARCHIVE_PATH) -> list[Path]:
         record = _read_record(folder)
         if record.get("text") is not None or record.get("silent") or record.get("cancelled"):
             continue
+        if to_server and (record.get("settings") or {}).get("engine") == "builtin":
+            continue
         if record.get("error") or recorded_at < before:
             found.append((recorded_at, folder))
     return [folder for _, folder in sorted(found)]
@@ -245,5 +287,8 @@ def untranscribed(before: datetime, root: Path = ARCHIVE_PATH) -> list[Path]:
 def add_text(folder: Path, heard: str, text: str) -> None:
     """Complete a dictation that `untranscribed` found."""
     record = _read_record(folder)
+    with wave.open(str(folder / "audio.wav")) as audio:
+        # After a crash the record only knows the first moment.
+        record["audio_seconds"] = round(audio.getnframes() / audio.getframerate(), 3)
     record.update(heard=heard, text=text, recovered_at=datetime.now().astimezone().isoformat())
     _write_record(folder, record)

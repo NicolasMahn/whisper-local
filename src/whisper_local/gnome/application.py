@@ -26,6 +26,7 @@ from .window import KEYBOARD_PROBLEM, Window
 
 APP_ID = "io.github.nicolasmahn.WhisperLocal"
 PROBLEM_SECONDS = 5
+RECENT_COUNT = 5
 
 
 def _rounded(seconds: float | None) -> float | None:
@@ -110,8 +111,10 @@ class Application(Adw.Application):
         self._archive_root = archive.ARCHIVE_PATH
         self._started = datetime.now().astimezone()
         self._recording: archive.Recording | None = None
-        # Never the dictation's own worker: new speech goes first.
+        # Its own worker, so a long recovery does not hold up new dictations.
         self._recovery = start_worker()
+        self._left_untranscribed = False
+        self._recent_limit = RECENT_COUNT
         # The version of the code this process loaded, not of a later checkout.
         self._archive_writer.submit(archive.version)
         self._listening = False
@@ -303,13 +306,13 @@ class Application(Adw.Application):
                 model=settings.model if settings.engine == "server" else MODEL_NAME,
             ),
             self._archive_root,
-            on_error=lambda _error: _on_main_loop(self._failed, _NotSaved()),
+            on_error=lambda _error: _on_main_loop(self._warn_not_saved),
         )
         return self._recording
 
     def _transcribe(self, wav: bytes, recording: archive.Recording) -> str:
         # On disk first: whatever happens from here on, the speech is safe.
-        saved = recording.close()
+        saved = recording.close() or recording.save_whole(wav)
         entry = recording.entry
         began = time.monotonic()
         try:
@@ -334,6 +337,11 @@ class Application(Adw.Application):
         if outcome.dropped == "tap":
             self._archive_writer.submit(recording.discard)
             return
+        self._archive_writer.submit(self._finish_recording, recording, outcome)
+
+    def _finish_recording(self, recording: archive.Recording, outcome: Outcome) -> None:
+        # Until its sound is saved, the entry belongs to the thread saving it.
+        recording.close()
         entry = recording.entry
         entry.cancelled = outcome.dropped == "cancelled"
         entry.pasted = outcome.pasted
@@ -342,16 +350,15 @@ class Application(Adw.Application):
         entry.seconds["queued"] = _rounded(outcome.queued)
         entry.seconds["key_release_wait"] = _rounded(outcome.key_release_wait)
         entry.seconds["paste"] = _rounded(outcome.paste)
-        self._archive_writer.submit(self._finish_recording, recording)
-
-    def _finish_recording(self, recording: archive.Recording) -> None:
         try:
             recording.finish()
         except OSError:
             print("whisper-local: could not describe a recording", file=sys.stderr)
         engine = self._engine
+        # A model that just answered may now manage what it failed at before.
+        wanted = entry.error or (entry.text and self._left_untranscribed)
         # Otherwise the engine getting ready starts the recovery.
-        if recording.entry.error and engine is not None and engine.state == "ready":
+        if wanted and engine is not None and engine.state == "ready":
             self._recovery(self._recover)
 
     def _recover(self) -> None:
@@ -359,8 +366,10 @@ class Application(Adw.Application):
 
         It is not pasted: by now another window may have the focus.
         """
-        recovered = 0
-        for folder in archive.untranscribed(self._started, self._archive_root):
+        recovered = failed = 0
+        for folder in archive.untranscribed(
+            self._started, self._archive_root, to_server=self.config.engine == "server"
+        ):
             try:
                 wav = (folder / "audio.wav").read_bytes()
                 heard, text = "", ""
@@ -370,10 +379,12 @@ class Application(Adw.Application):
             except Exception as error:
                 # One bad recording must not keep the others from their turn.
                 print(f"whisper-local: not recovered: {_reason(error)}", file=sys.stderr)
+                failed += 1
                 continue
             if text:
                 recovered += 1
-                _on_main_loop(self._remember, text)
+                _on_main_loop(self._remember_recovered, text)
+        self._left_untranscribed = failed > 0
         if recovered:
             _on_main_loop(self._announce_recovered, recovered)
 
@@ -426,7 +437,21 @@ class Application(Adw.Application):
             raise
 
     def _remember(self, text: str) -> None:
-        self.recent = [text, *self.recent[:4]]
+        self.recent = [text, *self.recent][: self._recent_limit]
+
+    def _remember_recovered(self, text: str) -> None:
+        # Room of its own, so that recovered texts do not push each other out.
+        self._recent_limit += 1
+        self._remember(text)
+
+    def _warn_not_saved(self) -> None:
+        self._failed(_NotSaved())
+        self._cue("error")
+        # The pill shows the sound level while listening, so it cannot say this.
+        notification = Gio.Notification.new("Your speech is not being saved")
+        notification.set_body("Could not write the recording. Is the disk full?")
+        notification.set_priority(Gio.NotificationPriority.URGENT)
+        self.send_notification("not-saved", notification)
 
     def _emit_level(self, level: float) -> None:
         if self.state not in ("listening", "hands_free"):

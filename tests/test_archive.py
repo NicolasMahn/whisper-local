@@ -6,6 +6,7 @@ import sys
 import time
 import wave
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -120,6 +121,8 @@ def make_app(monkeypatch, tmp_path):
         app._archive_root = tmp_path
         app._failed = lambda error: None
         app._announce_recovered = lambda count: None
+        app._recovery = lambda job: job()
+        app._engine = SimpleNamespace(state="ready")
         return app
 
     return make
@@ -154,29 +157,86 @@ def test_audio_is_on_disk_before_the_model_gets_it(make_app, tmp_path):
     assert (kept["seconds"]["key_release_wait"], kept["seconds"]["paste"]) == (0.25, 0.05)
 
 
-def test_failed_dictation_is_recovered_into_the_recent_list(make_app):
-    answers = iter([TranscriptionError("unreachable"), "hello"])
+def test_failed_dictation_is_recovered_once_the_model_answers_again(make_app):
+    broken = True
 
     def transcribe(wav, settings):
-        answer = next(answers)
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
+        if broken:
+            raise TranscriptionError("http error", 500)
+        return "hello"
 
     app = make_app(transcribe)
+    app._archive_writer = SimpleNamespace(submit=lambda job, *args: job(*args))
     wav, recording = record(app)
-
-    with pytest.raises(gnome_app._Explained, match="Speech server unreachable · Recording saved") as raised:
+    with pytest.raises(gnome_app._Explained, match="Speech server failed · Recording saved") as raised:
         app._transcribe(wav, recording)
-    finished(app, recording, Outcome(False, raised.value))
-    assert record_in(recording.folder)["error"] == "Speech server unreachable"
+    app._finished(recording, Outcome(False, raised.value))  # Its retry fails as well.
+    assert record_in(recording.folder)["error"] == "Speech server failed"
 
-    app._recover()
+    broken = False
+    wav, later = record(app)
+    app._transcribe(wav, later)
+    app._finished(later, Outcome(True))
 
     kept = record_in(recording.folder)
     assert (kept["text"], kept["pasted"]) == ("hello", False)
-    assert list(app.recent) == ["hello"]
-    app._recover()  # Nothing is left to do, or `answers` would run out.
+    assert list(app.recent) == ["hello", "hello"]
+
+
+def leave_untranscribed(root, minute, **record) -> None:
+    folder = root / STARTED.replace(minute=minute).isoformat()
+    folder.mkdir()
+    (folder / "audio.wav").write_bytes(to_wav(SPEECH, 16_000))
+    (folder / "dictation.json").write_text(json.dumps(record))
+
+
+def test_every_recovered_text_stays_in_the_list(make_app, tmp_path):
+    texts = iter(range(9))
+    app = make_app(lambda wav, settings: f"text {next(texts)}")
+    for minute in range(9):
+        leave_untranscribed(tmp_path, minute)
+
+    app._recover()
+
+    assert list(app.recent) == [f"text {number}" for number in reversed(range(9))]
+
+
+def test_speech_for_the_builtin_engine_is_not_sent_to_a_server_later(make_app, tmp_path):
+    app = make_app(lambda wav, settings: pytest.fail("left the computer"))
+    leave_untranscribed(tmp_path, 1, settings={"engine": "builtin"}, error="failed")
+
+    app._recover()
+
+
+def test_sound_is_saved_even_if_its_description_cannot_be(monkeypatch, tmp_path):
+    def fail(folder, record):
+        raise OSError("disk trouble")
+
+    monkeypatch.setattr(archive, "_write_record", fail)
+    recording = archive.Recording(archive.Entry(STARTED, config.Config(), "m"), tmp_path)
+
+    for _ in range(3):
+        recording.write(SPEECH)
+
+    assert recording.close()
+    assert np.array_equal(samples_in(recording.folder), np.concatenate([SPEECH] * 3))
+
+
+def test_whole_recording_is_saved_after_live_saving_failed(make_app, monkeypatch):
+    app = make_app(lambda wav, settings: "hello")
+    warnings = []
+    app._warn_not_saved = lambda: warnings.append("not saved")
+
+    def fail(self, file, audio):
+        raise OSError("disk trouble")
+
+    monkeypatch.setattr(archive.Recording, "_save_sound", fail)
+    wav, recording = record(app)
+
+    app._transcribe(wav, recording)
+
+    assert warnings == ["not saved"]
+    assert np.array_equal(samples_in(recording.folder), SPEECH)
 
 
 def test_one_bad_recording_does_not_block_the_others(make_app, tmp_path):

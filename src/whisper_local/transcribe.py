@@ -7,10 +7,13 @@ import urllib.request
 import uuid
 
 from whisper_local.config import Config
+from whisper_local.recorder import is_silent, split_wav
 
 
 # Recorder's format: 16 kHz, mono, 16 bits.
 _WAV_BYTES_PER_SECOND = 32_000
+# local_llm refuses recordings over 600 s, OpenAI files over 25 MB (13 min).
+_LONGEST_REQUEST_SECONDS = 540
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 
 
@@ -87,7 +90,19 @@ def auth_headers(config: Config) -> dict[str, str]:
 
 
 def transcribe(wav: bytes, config: Config) -> str:
-    """Ask a speech server's /audio/transcriptions, the built-in engine's included."""
+    """Ask a speech server's /audio/transcriptions, the built-in engine's included.
+
+    Servers limit how long a recording may be, so a long one goes in pieces.
+    """
+    if len(wav) <= _LONGEST_REQUEST_SECONDS * _WAV_BYTES_PER_SECOND:
+        return _transcribe_piece(wav, config)
+    pieces = split_wav(wav, _LONGEST_REQUEST_SECONDS)
+    # Models invent text for silence, so a silent piece is left out.
+    texts = [_transcribe_piece(piece, config) for piece in pieces if not is_silent(piece)]
+    return " ".join(text for text in texts if text)
+
+
+def _transcribe_piece(wav: bytes, config: Config) -> str:
     fields = {"model": config.model, "response_format": "json"}
     if config.language:
         fields["language"] = config.language

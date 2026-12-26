@@ -27,7 +27,7 @@ def test_builtin_transcription_uses_local_url_without_server_credentials(monkeyp
         gnome_app, "transcribe", lambda wav, chosen: calls.append((wav, chosen)) or ""
     )
 
-    app._transcribe(b"wav")
+    app._transcribe(b"wav", app._capture())
 
     wav, chosen = calls[0]
     assert wav == b"wav"
@@ -52,7 +52,7 @@ def test_server_transcription_preserves_model_and_credentials(monkeypatch):
         gnome_app, "transcribe", lambda wav, chosen: calls.append(chosen) or ""
     )
 
-    app._transcribe(b"wav")
+    app._transcribe(b"wav", app._capture())
 
     assert calls == [settings]
 
@@ -163,7 +163,7 @@ def test_silent_recording_never_reaches_the_server(monkeypatch):
         gnome_app, "transcribe", lambda wav, chosen: calls.append(wav) or "words"
     )
 
-    assert app._transcribe(to_wav(np.zeros(16000, np.int16), 16000)) == ""
+    assert app._transcribe(to_wav(np.zeros(16000, np.int16), 16000), app._capture()) == ""
     assert calls == []
 
 
@@ -175,7 +175,7 @@ def test_dictation_during_a_start_fails_at_once_and_says_why(monkeypatch):
     app._engine = model
     monkeypatch.setattr(gnome_app, "is_silent", lambda wav: False)
 
-    with pytest.raises(gnome_app._ModelUnavailable) as raised:
-        app._transcribe(b"wav")
+    with pytest.raises(gnome_app._Explained) as raised:
+        app._transcribe(b"wav", app._capture())
 
     assert gnome_app._reason(raised.value) == "omni is starting…"

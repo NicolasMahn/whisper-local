@@ -1,30 +1,42 @@
-"""Keep every dictation on disk, so the transcription can be measured and tuned later.
+"""Save every recording as it is spoken, so that none is ever lost.
 
-Each dictation becomes one folder named after the moment recording started:
+Each dictation is one folder named after the moment recording started:
 
     2026-11-15T14:03:22.123456+01:00/
-        audio.wav         what the recorder captured
+        audio.wav         what the microphone heard, written while it is heard
         dictation.json    the version, settings, transcript, typed text and timings
+
+`audio.wav` is complete on disk before it goes to the speech model. A recording
+whose dictation.json has no text, because the model failed or the app died, is
+found again by `untranscribed`. The folders also serve to measure and tune the
+transcription later.
 
 `FORMAT` changes whenever dictation.json does; folders without it are format 1.
 Up to format 3, a chat model also got a screenshot, kept as screenshot.png, and
-`spelled` held its second answer.
+`spelled` held its second answer. Up to format 4, cancelled recordings were not
+kept.
 """
 
 import functools
 import json
 import os
+import queue
 import shutil
 import subprocess
-import sys
+import threading
+import wave
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from importlib import metadata
 from pathlib import Path
+from typing import IO, BinaryIO
+
+import numpy as np
 
 from whisper_local.config import Config
 
-FORMAT = 4
+FORMAT = 5
 ARCHIVE_PATH = (
     Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
     / "whisper-local"
@@ -38,11 +50,13 @@ class Entry:
     """One dictation, filled in as it is transcribed and pasted."""
 
     recorded_at: datetime
-    wav: bytes
     settings: Config
     # The model the speech went to: the server's model, or the built-in file.
     model: str
+    audio_seconds: float | None = None
     silent: bool = False
+    # Ended with Esc or another key, so never transcribed.
+    cancelled: bool = False
     # What the model wrote, before known words were corrected.
     heard: str | None = None
     # What was to be typed, and whether it was.
@@ -50,11 +64,6 @@ class Entry:
     pasted: bool = False
     error: str | None = None
     seconds: dict[str, float | None] = field(default_factory=dict)
-
-    @property
-    def audio_seconds(self) -> float:
-        # Recorder's format: 16 kHz, mono, 16 bits, after a 44-byte header.
-        return round(max(0, len(self.wav) - 44) / 32_000, 3)
 
     def to_json(self) -> dict:
         settings = self.settings
@@ -72,6 +81,7 @@ class Entry:
             },
             "audio_seconds": self.audio_seconds,
             "silent": self.silent,
+            "cancelled": self.cancelled,
             "heard": self.heard,
             "text": self.text,
             "pasted": self.pasted,
@@ -109,33 +119,131 @@ def _git(*arguments: str) -> str:
     ).stdout.strip()
 
 
-def keep(entry: Entry, root: Path = ARCHIVE_PATH) -> Path:
-    """Write `entry` to its own folder under `root` and return that folder.
+class Recording:
+    """Writes one dictation to its folder, on a thread of its own.
 
-    The folder is written under a hidden name and renamed at the end, so a
-    crash never leaves a dictation that looks complete but is not.
+    The folder appears with the first sound, so a microphone that never starts
+    leaves nothing behind. `on_error` hears once, from that thread, if the sound
+    cannot be saved.
     """
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    name = entry.recorded_at.isoformat()
-    partial = root / f".{name}"
-    partial.mkdir(mode=0o700)
-    try:
-        (partial / "audio.wav").write_bytes(entry.wav)
-        (partial / "dictation.json").write_text(
-            json.dumps(entry.to_json(), ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        folder = root / name
-        partial.rename(folder)
-    except BaseException:
-        shutil.rmtree(partial, ignore_errors=True)
-        raise
-    return folder
+
+    def __init__(
+        self,
+        entry: Entry,
+        root: Path = ARCHIVE_PATH,
+        on_error: Callable[[Exception], None] = lambda error: None,
+        samplerate: int = 16_000,
+    ):
+        self.entry = entry
+        self.folder = root / entry.recorded_at.isoformat()
+        self.saved = False
+        self._on_error = on_error
+        self._samplerate = samplerate
+        self._sound: queue.Queue[np.ndarray | None] = queue.Queue()
+        self._thread: threading.Thread | None = None
+
+    def write(self, samples: np.ndarray) -> None:
+        """Take in sound without waiting for the disk."""
+        self._sound.put(samples)
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._save, daemon=True, name="save-recording")
+            self._thread.start()
+
+    def close(self) -> bool:
+        """Wait until all sound is on disk; False if there is none or it failed."""
+        if self._thread is not None:
+            self._sound.put(None)
+            self._thread.join()
+        return self.saved
+
+    def finish(self) -> None:
+        """Record how the dictation went."""
+        self.close()
+        if self.folder.exists():
+            _write_record(self.folder, self.entry.to_json())
+
+    def discard(self) -> None:
+        """Remove a press too short to hold speech."""
+        self.close()
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+    def _save(self) -> None:
+        try:
+            self.folder.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            self.folder.mkdir(mode=0o700)
+            with open(self.folder / "audio.wav", "wb") as file:
+                with wave.open(file, "wb") as audio:
+                    audio.setnchannels(1)
+                    audio.setsampwidth(2)
+                    audio.setframerate(self._samplerate)
+                    self._save_sound(file, audio)
+                _sync(file)
+            self.saved = True
+        except Exception as error:
+            self._on_error(error)
+
+    def _save_sound(self, file: BinaryIO, audio: wave.Wave_write) -> None:
+        described = False
+        synced = 0
+        while (samples := self._sound.get()) is not None:
+            # Also corrects the length in the header, so the file can be read
+            # even if the app dies right after.
+            audio.writeframes(samples.astype("<i2").tobytes())
+            file.flush()
+            self.entry.audio_seconds = round(audio.tell() / self._samplerate, 3)
+            if not described:
+                _write_record(self.folder, self.entry.to_json())
+                described = True
+            # A power cut loses what only the kernel has, so at most a second.
+            if audio.tell() - synced >= self._samplerate:
+                _sync(file)
+                synced = audio.tell()
 
 
-def keep_quietly(entry: Entry, root: Path = ARCHIVE_PATH) -> None:
-    """`keep`, for a background thread: a full disk must not break dictation."""
+def _sync(file: IO) -> None:
+    file.flush()
+    os.fsync(file.fileno())
+
+
+def _write_record(folder: Path, record: dict) -> None:
+    temporary = folder / ".dictation.json"
+    with open(temporary, "w", encoding="utf-8") as file:
+        file.write(json.dumps(record, ensure_ascii=False, indent=2) + "\n")
+        _sync(file)
+    temporary.replace(folder / "dictation.json")
+
+
+def _read_record(folder: Path) -> dict:
     try:
-        keep(entry, root)
-    except OSError:
-        print("whisper-local: could not keep a dictation", file=sys.stderr)
+        record = json.loads((folder / "dictation.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def untranscribed(before: datetime, root: Path = ARCHIVE_PATH) -> list[Path]:
+    """Folders whose speech never became text, oldest first.
+
+    One without an error is still being worked on, unless it is from `before`
+    this process started: then the app died on it.
+    """
+    found = []
+    for audio in root.glob("*/audio.wav"):
+        folder = audio.parent
+        try:
+            recorded_at = datetime.fromisoformat(folder.name)
+        except ValueError:
+            continue
+        record = _read_record(folder)
+        if record.get("text") is not None or record.get("silent") or record.get("cancelled"):
+            continue
+        if record.get("error") or recorded_at < before:
+            found.append((recorded_at, folder))
+    return [folder for _, folder in sorted(found)]
+
+
+def add_text(folder: Path, heard: str, text: str) -> None:
+    """Complete a dictation that `untranscribed` found."""
+    record = _read_record(folder)
+    record.update(heard=heard, text=text, recovered_at=datetime.now().astimezone().isoformat())
+    _write_record(folder, record)

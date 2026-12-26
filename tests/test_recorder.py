@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from whisper_local import recorder
-from whisper_local.recorder import Recorder, to_wav
+from whisper_local.recorder import Recorder, split_wav, to_wav
 
 
 def test_to_wav_round_trips_mono_int16_samples():
@@ -24,7 +24,7 @@ def test_to_wav_round_trips_mono_int16_samples():
         )
 
 
-def test_stop_closes_stream_when_stream_stop_fails():
+def test_stop_returns_what_was_recorded_when_the_microphone_fails_to_close():
     class FailingStream:
         def __init__(self):
             self.closed = False
@@ -38,14 +38,27 @@ def test_stop_closes_stream_when_stream_stop_fails():
     recorder = Recorder()
     stream = FailingStream()
     recorder._stream = stream
-    recorder._chunks = [np.array([1], dtype=np.int16)]
+    recorder._chunks = [np.array([1, 2], dtype=np.int16)]
 
-    with pytest.raises(RuntimeError, match="stop failed"):
-        recorder.stop()
-
+    assert recorder.stop() == to_wav(np.array([1, 2], np.int16), 16000)
     assert stream.closed
     assert recorder._stream is None
-    assert recorder._chunks == []
+
+
+def test_long_recording_is_split_in_the_pause_and_keeps_every_sample():
+    rate = 1000
+    samples = np.tile(np.array([8000, -8000], np.int16), 125 * rate // 2)
+    samples[45 * rate:46 * rate] = 0  # The only pause near the 50 s limit.
+
+    pieces = split_wav(to_wav(samples, rate), max_seconds=50, search_seconds=10)
+
+    parts = []
+    for piece in pieces:
+        with wave.open(io.BytesIO(piece)) as audio:
+            assert audio.getnframes() <= 50 * rate
+            parts.append(np.frombuffer(audio.readframes(audio.getnframes()), "<i2"))
+    assert 45 * rate <= parts[0].size <= 46 * rate
+    assert np.array_equal(np.concatenate(parts), samples)
 
 
 def test_loudness_maps_rms_db_to_zero_one_range():

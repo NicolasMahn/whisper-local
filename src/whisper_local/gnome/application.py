@@ -5,7 +5,7 @@ import threading
 import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import datetime
 
 import sounddevice as sd
@@ -26,6 +26,7 @@ from .window import KEYBOARD_PROBLEM, Window
 
 APP_ID = "io.github.nicolasmahn.WhisperLocal"
 PROBLEM_SECONDS = 5
+RECENT_COUNT = 5
 
 
 def _rounded(seconds: float | None) -> float | None:
@@ -42,22 +43,18 @@ def _on_main_loop(function, *args) -> None:
     GLib.idle_add(run)
 
 
-@dataclass
-class _Recording:
-    """What a recording carries from its start to after its paste."""
-
-    started: datetime
-    # Filled in during transcription when the dictation is to be kept.
-    entry: archive.Entry | None = None
+class _Explained(Exception):
+    """A failure whose message is already fit to show."""
 
 
-class _ModelUnavailable(Exception):
-    """The server's model cannot take this dictation; says why."""
+class _NotSaved(_Explained):
+    def __init__(self):
+        super().__init__("Could not save the recording — is the disk full?")
 
 
 def _reason(error: Exception) -> str:
     """A short explanation safe to show in the UI and the journal."""
-    if isinstance(error, _ModelUnavailable):
+    if isinstance(error, _Explained):
         return str(error)
     if isinstance(error, TranscriptionError):
         status = error.status_code
@@ -112,6 +109,12 @@ class Application(Adw.Application):
         # Writing to disk must not hold up the paste.
         self._archive_writer = ThreadPoolExecutor(max_workers=1)
         self._archive_root = archive.ARCHIVE_PATH
+        self._started = datetime.now().astimezone()
+        self._recording: archive.Recording | None = None
+        # Its own worker, so a long recovery does not hold up new dictations.
+        self._recovery = start_worker()
+        self._left_untranscribed = False
+        self._recent_limit = RECENT_COUNT
         # The version of the code this process loaded, not of a later checkout.
         self._archive_writer.submit(archive.version)
         self._listening = False
@@ -225,10 +228,15 @@ class Application(Adw.Application):
                 "failed": "Speech engine stopped — check the journal",
             }.get(state, "")
         self._set_engine_problem(problem)
+        if state == "ready":
+            self._recovery(self._recover)
 
     def _start_dictation(self) -> None:
         self._dictation = Dictation(
-            Recorder(on_level=lambda level: _on_main_loop(self._emit_level, level)),
+            Recorder(
+                on_level=lambda level: _on_main_loop(self._emit_level, level),
+                on_sound=lambda samples: self._recording.write(samples),
+            ),
             self._transcribe,
             linux.insert_text,
             capture=self._capture,
@@ -289,26 +297,34 @@ class Application(Adw.Application):
         finally:
             _on_main_loop(setattr, self, "_listening", False)
 
-    def _capture(self) -> _Recording:
-        return _Recording(started=datetime.now().astimezone())
-
-    def _transcribe(self, wav: bytes, recording: _Recording | None = None) -> str:
-        # Reads self.config per call so changed settings apply without a restart.
+    def _capture(self) -> archive.Recording:
         settings = self.config
-        recording = recording or _Recording(started=datetime.now().astimezone())
-        entry = archive.Entry(
-            recorded_at=recording.started,
-            wav=wav,
-            settings=settings,
-            model=settings.model if settings.engine == "server" else MODEL_NAME,
+        self._recording = archive.Recording(
+            archive.Entry(
+                recorded_at=datetime.now().astimezone(),
+                settings=settings,
+                model=settings.model if settings.engine == "server" else MODEL_NAME,
+            ),
+            self._archive_root,
+            on_error=lambda _error: _on_main_loop(self._warn_not_saved),
         )
-        if settings.keep_dictations:
-            recording.entry = entry
+        return self._recording
+
+    def _transcribe(self, wav: bytes, recording: archive.Recording) -> str:
+        # On disk first: whatever happens from here on, the speech is safe.
+        saved = recording.close()
+        entry = recording.entry
         began = time.monotonic()
         try:
-            entry.text = self._transcribe_entry(entry, settings)
+            entry.silent = is_silent(wav)
+            if entry.silent:
+                entry.text = ""
+            else:
+                entry.heard, entry.text = self._recognise(wav, entry.settings)
         except Exception as error:
             entry.error = _reason(error)
+            if saved:
+                raise _Explained(f"{entry.error} · Recording saved") from error
             raise
         finally:
             entry.seconds["transcription"] = round(time.monotonic() - began, 3)
@@ -316,29 +332,84 @@ class Application(Adw.Application):
             _on_main_loop(self._remember, entry.text)
         return entry.text
 
-    def _finished(self, recording: _Recording, outcome: Outcome) -> None:
-        """Keep the dictation, now that nothing waits for it any more."""
-        entry = recording.entry
-        if entry is None:
+    def _finished(self, recording: archive.Recording, outcome: Outcome) -> None:
+        """Note how the dictation went, now that nothing waits for it any more."""
+        if outcome.dropped == "tap":
+            self._archive_writer.submit(recording.discard)
             return
+        self._archive_writer.submit(self._finish_recording, recording, outcome)
+
+    def _finish_recording(self, recording: archive.Recording, outcome: Outcome) -> None:
+        # Until its sound is saved, the entry belongs to the thread saving it.
+        recording.close()
+        entry = recording.entry
+        entry.cancelled = outcome.dropped == "cancelled"
         entry.pasted = outcome.pasted
         if outcome.error is not None and entry.error is None:
             entry.error = _reason(outcome.error)
         entry.seconds["queued"] = _rounded(outcome.queued)
         entry.seconds["key_release_wait"] = _rounded(outcome.key_release_wait)
         entry.seconds["paste"] = _rounded(outcome.paste)
-        self._archive_writer.submit(archive.keep_quietly, entry, self._archive_root)
+        try:
+            recording.finish()
+        except OSError:
+            print("whisper-local: could not describe a recording", file=sys.stderr)
+        engine = self._engine
+        # A model that just answered may now manage what it failed at before.
+        wanted = entry.error or (entry.text and self._left_untranscribed)
+        # Otherwise the engine getting ready starts the recovery.
+        if wanted and engine is not None and engine.state == "ready":
+            self._recovery(self._recover)
 
-    def _transcribe_entry(self, entry: archive.Entry, settings: config_module.Config) -> str:
-        if is_silent(entry.wav):
-            entry.silent = True
-            return ""
+    def _recover(self) -> None:
+        """Transcribe what failed earlier, into the recent list.
+
+        It is not pasted: by now another window may have the focus.
+        """
+        # The same ones throughout: switching to a server halfway must not send it
+        # what was spoken to the built-in engine.
+        settings = self.config
+        recovered = failed = 0
+        for folder in archive.untranscribed(
+            self._started, self._archive_root, to_server=settings.engine == "server"
+        ):
+            try:
+                wav = (folder / "audio.wav").read_bytes()
+                heard, text = "", ""
+                if not is_silent(wav):
+                    heard, text = self._recognise(wav, settings, recheck=False)
+                archive.add_text(folder, heard, text)
+            except Exception as error:
+                # One bad recording must not keep the others from their turn.
+                print(f"whisper-local: not recovered: {_reason(error)}", file=sys.stderr)
+                failed += 1
+                continue
+            if text:
+                recovered += 1
+                _on_main_loop(self._remember_recovered, text)
+        self._left_untranscribed = failed > 0
+        if recovered:
+            _on_main_loop(self._announce_recovered, recovered)
+
+    def _announce_recovered(self, count: int) -> None:
+        what = "A dictation" if count == 1 else f"{count} dictations"
+        notification = Gio.Notification.new(f"{what} recovered")
+        notification.set_body("Copy the text from the Whisper Local window.")
+        self.send_notification("recovered", notification)
+
+    def _recognise(
+        self, wav: bytes, settings: config_module.Config, *, recheck: bool = True
+    ) -> tuple[str, str]:
+        """What the model heard, and that with the known words put right."""
         if settings.engine == "server":
-            entry.heard = self._transcribe_on_server(entry.wav, settings)
-            return correct(entry.heard, settings.vocabulary)
+            if recheck:
+                heard = self._transcribe_on_server(wav, settings)
+            else:
+                heard = transcribe(wav, settings)
+            return heard, correct(heard, settings.vocabulary)
         # The built-in engine was given the known words as a hint.
-        entry.heard = self._transcribe_here(entry.wav, settings)
-        return entry.heard
+        heard = self._transcribe_here(wav, settings)
+        return heard, heard
 
     def _transcribe_here(self, wav: bytes, settings: config_module.Config) -> str:
         engine = self._engine
@@ -357,7 +428,7 @@ class Application(Adw.Application):
         if model is not None and model.state != "ready":
             model.recheck()
             if not model.wait_ready():
-                raise _ModelUnavailable(model.problem or "Speech model not available")
+                raise _Explained(model.problem or "Speech model not available")
         try:
             return transcribe(wav, settings)
         except TranscriptionError as error:
@@ -369,7 +440,21 @@ class Application(Adw.Application):
             raise
 
     def _remember(self, text: str) -> None:
-        self.recent = [text, *self.recent[:4]]
+        self.recent = [text, *self.recent][: self._recent_limit]
+
+    def _remember_recovered(self, text: str) -> None:
+        # Room of its own, so that recovered texts do not push each other out.
+        self._recent_limit += 1
+        self._remember(text)
+
+    def _warn_not_saved(self) -> None:
+        self._failed(_NotSaved())
+        self._cue("error")
+        # The pill shows the sound level while listening, so it cannot say this.
+        notification = Gio.Notification.new("Your speech is not being saved")
+        notification.set_body("Could not write the recording. Is the disk full?")
+        notification.set_priority(Gio.NotificationPriority.URGENT)
+        self.send_notification("not-saved", notification)
 
     def _emit_level(self, level: float) -> None:
         if self.state not in ("listening", "hands_free"):

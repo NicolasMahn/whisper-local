@@ -4,7 +4,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 
 def _print_error(error: Exception) -> None:
@@ -22,6 +22,9 @@ class Outcome:
     # Pasting with a trigger key held would change the shortcut, so it waits.
     key_release_wait: float | None = None
     paste: float | None = None
+    # Why it never went to transcription: a press too short to hold speech, or
+    # Esc or another key ending it.
+    dropped: Literal["tap", "cancelled"] | None = None
 
 
 class Dictation:
@@ -35,10 +38,10 @@ class Dictation:
     a worker of its own, the next recording is transcribed while a finished
     one waits for the trigger keys' release.
 
-    `capture` runs as each recording starts, for what can only be known then,
-    such as the time; `transcribe` gets its result along with the recording,
-    and `finished` gets it back with the `Outcome` once nothing waits for the
-    job any more.
+    `capture` runs just before each recording starts, so what it returns can
+    take in the sound from the first moment; `transcribe` gets its result along
+    with the recording. `finished` gets it back with the `Outcome` for every
+    recording that started, dropped ones included, once nothing waits for it.
 
     `on_state` hears "listening", "hands_free", "transcribing" or "idle"
     whenever that changes. `on_error` hears every failure. Both may be called
@@ -132,12 +135,13 @@ class Dictation:
             self._key_up.set()
 
     def _start_recording(self, now: float, hands_free: bool) -> None:
+        captured = self._capture()
         try:
             self._recorder.start()
         except Exception as error:
             self._fail(error)
             return
-        self._captured = self._capture()
+        self._captured = captured
         self._started_at = now
         self._hands_free = hands_free
         self._report_state()
@@ -154,13 +158,15 @@ class Dictation:
             self._cancel_recording()
 
     def _cancel_recording(self) -> None:
+        captured = self._captured
+        # A shortcut such as Right Ctrl+C is a tap too, not speech given up on.
+        tap = self._clock() - self._started_at < self._min_seconds
         try:
             self._recorder.cancel()
         except Exception as error:
-            self._stop_recording()
             self._fail(error)
-            return
         self._stop_recording()
+        self._tell_finished(captured, Outcome(False, dropped="tap" if tap else "cancelled"))
 
     def released(self) -> None:
         if not self._key_down:
@@ -170,16 +176,17 @@ class Dictation:
             self._key_up.set()
         if self._started_at is None or self._hands_free:
             return
+        captured = self._captured
         held = self._clock() - self._started_at
         try:
             wav = self._recorder.stop()
         except Exception as error:
-            self._stop_recording()
-            self._fail(error)
+            self._stop_failed(error)
             return
         # Accidental taps would otherwise send near-silence to the server.
         if held < self._min_seconds:
             self._stop_recording()
+            self._tell_finished(captured, Outcome(False, dropped="tap"))
             if not self._dedicated_hands_free:
                 self._last_tap_at = self._clock()
             return
@@ -189,10 +196,15 @@ class Dictation:
         try:
             wav = self._recorder.stop()
         except Exception as error:
-            self._stop_recording()
-            self._fail(error)
+            self._stop_failed(error)
             return
         self._submit_recording(wav)
+
+    def _stop_failed(self, error: Exception) -> None:
+        captured = self._captured
+        self._stop_recording()
+        self._fail(error)
+        self._tell_finished(captured, Outcome(False, error))
 
     def _submit_recording(self, wav: bytes) -> None:
         captured = self._captured
@@ -235,10 +247,13 @@ class Dictation:
 
     def _end(self, captured: Any, outcome: Outcome) -> None:
         self._report_state(-1)
+        self._tell_finished(captured, outcome)
+
+    def _tell_finished(self, captured: Any, outcome: Outcome) -> None:
         try:
             self._finished(captured, outcome)
         except Exception as error:
-            # An exception here would end the worker and every later dictation.
+            # An exception here would end the calling thread and every later dictation.
             _print_error(error)
 
     def _report_state(self, pending_change: int = 0) -> None:

@@ -7,10 +7,12 @@ from email import policy
 from email.message import Message
 from email.parser import BytesParser
 
+import numpy as np
 import pytest
 
 import whisper_local.transcribe as transcribe_module
 from whisper_local.config import Config
+from whisper_local.recorder import to_wav
 from whisper_local.transcribe import (
     TranscriptionError,
     server_status,
@@ -265,3 +267,19 @@ def test_local_server_is_not_reached_through_a_proxy(monkeypatch):
     transcribe_module.open_same_origin(request, timeout=1)
 
     assert any(isinstance(h, urllib.request.ProxyHandler) and not h.proxies for h in opened)
+
+
+def test_recording_longer_than_servers_take_is_sent_in_pieces(monkeypatch):
+    sizes = []
+
+    def urlopen(request, timeout):
+        fields = multipart_fields(request.get_header("Content-type"), request.data)
+        sizes.append(len(fields["file"]))
+        return io.BytesIO(json.dumps({"text": f"part {len(sizes)}"}).encode())
+
+    monkeypatch.setattr(transcribe_module, "open_same_origin", urlopen)
+    eleven_minutes = np.tile(np.array([8000, -8000], np.int16), 660 * 8000)
+
+    assert transcribe(to_wav(eleven_minutes, 16_000), Config()) == "part 1 part 2"
+    assert max(sizes) <= 44 + 540 * 32_000
+    assert sum(sizes) == 2 * 44 + 660 * 32_000

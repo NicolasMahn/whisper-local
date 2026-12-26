@@ -41,9 +41,10 @@ unless "Jeff" is listed too. Line breaks and control characters are removed, so
 an answer cannot press Enter in a terminal.
 
 With an admin key, the app starts a model that is off on a local_llm server: when
-the app starts and when you dictate. Starting takes minutes; the pill says so,
-and what you dictate in that time is not kept, because pasting it minutes later
-could put it in the wrong window. If the model only fits after stopping others, the app names them and leaves them
+the app starts and when you dictate. Starting takes minutes; the pill says so.
+What you dictate in that time is transcribed once the model runs, and shows up
+in the window instead of being pasted, because by then another window may have
+the focus. If the model only fits after stopping others, the app names them and leaves them
 running, because they may be someone's work. Without an admin key it only reports
 that the model is off.
 
@@ -108,12 +109,19 @@ in normal text fields.
 - For hands-free speech, double-tap the dictation key, or choose a separate
   hands-free key in settings (that turns double-tap off). Other keys do not
   cancel it, so you can type or walk away. Tap the key again to finish, or
-  press Esc to throw it away.
+  press Esc to cancel.
+- Speak as long as you like. A recording over 9 minutes is sent in pieces, cut in
+  a pause, because servers refuse long ones.
+- No recording is lost. Sound is written to disk while you speak. If the model
+  fails or the computer crashes, the recording is transcribed later by itself, and
+  a notification says that the text is in the window. What you said to the
+  built-in engine is never sent to a server later. Cancelled recordings are not
+  transcribed, but their audio is kept.
 - The pill shows the sound level while listening, a busy animation while the
   text is being prepared, and the reason when something fails. Failures also
   play two low tones.
 - Text arrives in the order it was spoken and stays on the clipboard afterwards.
-- The window keeps the five most recent transcripts, so you can copy one again.
+- The window keeps the five most recent transcripts, and recovered ones on top, so you can copy one again.
 - The microphone is open only while recording, so the system's microphone
   indicator shows when it listens.
 
@@ -141,7 +149,6 @@ creating it with mode `0600`. If you create the file by hand, run
 | `hands_free_key` | `""` | Empty: double-tap the dictation key; or a different key |
 | `language` | `""` | Empty: the model detects it; `"en"`, `"de"`, ... forces one |
 | `sounds` | `true` | Play the tones |
-| `keep_dictations` | `false` | Save every recording and its transcript, for measuring and tuning later |
 | `vocabulary` | `[]` | Names and terms to spell your way, e.g. `["Nicolas Mahn", "Qwen", "DRY"]` |
 
 Keys are `right_ctrl`, `right_alt`, `right_cmd` (Right Super), `right_shift`,
@@ -160,17 +167,17 @@ before it listens, a server's answer is corrected afterwards. Changes apply to t
   machine, if that matters to you.
 - Keyboard access lets every program running as you read your
   keystrokes (see above).
-- Unless `keep_dictations` is on, recordings and transcripts are
-  kept in memory only and never written to disk. The last transcript stays on
-  the clipboard, replacing what was there.
-- With `keep_dictations` on, each dictation gets its own folder in
-  `~/.local/share/whisper-local/dictations`, readable only by you:
-  `audio.wav`, and `dictation.json` with the app's version and commit, the
-  settings (never the keys), the model's transcript, what was typed, any error
-  and how long each step took. Folders are written after the paste, so keeping
-  them never delays the text. Folders from before 2026-12-22 can also hold a
-  `screenshot.png` of whatever was on screen, passwords and chats included.
-  Nothing is ever deleted; remove old folders yourself.
+- Every recording and transcript is saved on this computer, and this cannot be
+  turned off: speech cannot be repeated word for word. Only presses under 0.3 s
+  are removed. Each dictation has its own folder in
+  `~/.local/share/whisper-local/dictations`, readable only by you: `audio.wav`,
+  and `dictation.json` with the app's version and commit, the settings (never the
+  keys), the model's transcript, what was typed, any error and how long each step
+  took. An hour of speech takes about 115 MB. Folders from before 2026-12-22 can
+  also hold a `screenshot.png` of whatever was on screen, passwords and chats
+  included.
+- The last transcript stays on the clipboard, replacing what was there.
+- The app never deletes a recording; remove old folders yourself.
 
 ## Development
 

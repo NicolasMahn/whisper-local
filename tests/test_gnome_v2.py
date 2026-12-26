@@ -120,9 +120,9 @@ def test_application_transcribes_with_current_vocabulary(monkeypatch):
     app = gnome_app.Application()
     app.config = config.Config(engine="server", vocabulary=["Qwen"])
 
-    app._transcribe(b"wav")
+    app._transcribe(b"wav", app._capture())
     app.config = config.Config(engine="server", vocabulary=["Nicolas Mahn"])
-    app._transcribe(b"wav")
+    app._transcribe(b"wav", app._capture())
 
     assert calls == [["Qwen"], ["Nicolas Mahn"]]
 
@@ -134,7 +134,7 @@ def test_known_words_are_corrected_in_server_answers(monkeypatch):
     app = gnome_app.Application()
     app.config = config.Config(engine="server", vocabulary=["Qwen"])
 
-    assert app._transcribe(b"wav") == "Ask Qwen."
+    assert app._transcribe(b"wav", app._capture()) == "Ask Qwen."
 
 
 def test_failure_log_omits_exception_text(monkeypatch, capsys):

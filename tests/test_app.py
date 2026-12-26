@@ -685,3 +685,45 @@ def test_next_recording_is_transcribed_while_a_paste_waits_for_the_key():
 
     assert transcribed == ["first", "second"]
     assert len(pastes) == 2
+
+
+def test_dropped_recordings_are_reported_so_they_can_be_kept():
+    clock = FakeClock()
+    outcomes = []
+    recorder = FakeRecorder()
+    dictation = Dictation(
+        recorder, lambda _wav, _captured: "", lambda text: None, clock=clock,
+        capture=lambda: clock.now, on_error=lambda error: None,
+        finished=lambda captured, outcome: outcomes.append((captured, outcome.dropped)),
+    )
+
+    def record(start, seconds, end):
+        clock.now = start
+        dictation.pressed()
+        clock.now += seconds
+        end()
+        dictation.released()
+
+    record(10, 5, dictation.escaped)
+    record(20, 5, dictation.interrupted)
+    record(30, 0.1, dictation.interrupted)
+    record(40, 0.1, lambda: None)
+
+    assert outcomes == [(10, "cancelled"), (20, "cancelled"), (30, "tap"), (40, "tap")]
+
+
+def test_recording_is_reported_when_the_microphone_fails_at_its_end():
+    error = RuntimeError("microphone stopped")
+    clock = FakeClock()
+    ended = []
+    dictation = Dictation(
+        FakeRecorder(stop_error=error), lambda _wav, _captured: "", lambda text: None,
+        clock=clock, capture=lambda: "recording", on_error=lambda error: None,
+        finished=lambda captured, outcome: ended.append((captured, outcome.error)),
+    )
+
+    dictation.pressed()
+    clock.now = 5
+    dictation.released()
+
+    assert ended == [("recording", error)]

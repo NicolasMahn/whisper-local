@@ -16,7 +16,7 @@ def staged_scripts(tmp_path):
     data = repo / "data"
     data.mkdir(parents=True)
     (repo / "gnome-extension").mkdir()
-    for name in (f"{APP_ID}.desktop", f"{APP_ID}-autostart.desktop", f"{APP_ID}.svg"):
+    for name in (f"{APP_ID}.desktop", f"{APP_ID}.svg"):
         shutil.copy(REPO / "data" / name, data / name)
 
     rule = tmp_path / "etc" / "60-whisper-local-keyboards.rules"
@@ -127,6 +127,18 @@ def test_builtin_engine_install_is_idempotent(tmp_path):
     assert commands.count("curl --fail") == 1
     assert "--continue-at -" in commands
     assert "registry.fedoraproject.org/fedora:43" in commands
+
+
+def test_install_turns_off_the_autostart_of_earlier_versions(tmp_path):
+    env, _, _ = script_environment(tmp_path)
+    repo, _, _ = staged_scripts(tmp_path)
+    autostart = Path(env["XDG_CONFIG_HOME"]) / "autostart" / f"{APP_ID}.desktop"
+    autostart.parent.mkdir(parents=True)
+    autostart.touch()
+
+    run_script("install.sh", env, repo)
+
+    assert not autostart.exists()
 
 
 def test_model_checksum_mismatch_refuses_install(tmp_path):

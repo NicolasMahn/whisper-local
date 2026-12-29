@@ -61,11 +61,12 @@ ships podman). It is developed on Fedora:
 `install.sh` installs for you alone, without sudo. It builds whisper.cpp in a
 throwaway Fedora 43 podman container (about 4 minutes) and downloads the model
 (about 870 MB, a pinned revision, checked against its SHA-256). Both go into
-`~/.local/share/whisper-local`. Whisper Local then appears in the app grid,
-starts in the background at every login and adds a microphone icon to the top
-bar. Its virtual environment uses the system Python, because PyGObject, GTK
-and libadwaita come from the distribution. Run it again after pulling changes;
-it skips the build and download when they are already done.
+`~/.local/share/whisper-local`. Whisper Local then appears in the app grid
+and adds a microphone icon to the top bar. It does not start by itself: open it
+when you want to dictate. Its virtual environment uses the system Python,
+because PyGObject, GTK and libadwaita come from the distribution. Run it again
+after pulling changes; it skips the build and download when they are already
+done.
 
 Without podman, build whisper.cpp by hand. You need `git`, `cmake`, a C++
 compiler and the Vulkan headers, loader and shader compiler (`glslc`):
@@ -113,8 +114,8 @@ in normal text fields.
 - Speak as long as you like. A recording over 9 minutes is sent in pieces, cut in
   a pause, because servers refuse long ones.
 - No recording is lost. Sound is written to disk while you speak. If the model
-  fails or the computer crashes, the recording is transcribed later by itself, and
-  a notification says that the text is in the window. What you said to the
+  fails, the recording is transcribed later by itself, after a crash the next time
+  you open the app, and a notification says that the text is in the window. What you said to the
   built-in engine is never sent to a server later. Cancelled recordings are not
   transcribed, but their audio is kept.
 - The pill shows the sound level while listening, a busy animation while the

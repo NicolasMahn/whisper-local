@@ -26,11 +26,11 @@ echo "Installing the built-in Whisper engine..."
 
 # Desktop files need an absolute Exec path; quoted in case the repo path has spaces.
 exec_path="\"$repo/.venv/bin/whisper-local\""
-mkdir -p "$data/applications" "$data/icons/hicolor/scalable/apps" "$autostart"
+mkdir -p "$data/applications" "$data/icons/hicolor/scalable/apps"
 sed "s|^Exec=whisper-local|Exec=$exec_path|" "data/$app_id.desktop" \
     > "$data/applications/$app_id.desktop"
-sed "s|^Exec=whisper-local|Exec=$exec_path|" "data/$app_id-autostart.desktop" \
-    > "$autostart/$app_id.desktop"
+# Earlier versions started with every login; updating turns that off.
+rm -f "$autostart/$app_id.desktop"
 cp "data/$app_id.svg" "$data/icons/hicolor/scalable/apps/$app_id.svg"
 if command -v update-desktop-database > /dev/null; then
     update-desktop-database -q "$data/applications"
@@ -65,7 +65,7 @@ if [[ "$extension_owned" == true ]] && ! gnome-extensions enable "$uuid" 2> /dev
     fi
 fi
 
-echo "Installed. Whisper Local is in the app grid and starts with every login."
+echo "Installed. Whisper Local is in the app grid."
 echo "The top-bar icon appears after you log out and back in (Wayland loads new extensions only then)."
 rule=/etc/udev/rules.d/60-whisper-local-keyboards.rules
 if [[ ! -e "$rule" ]]; then
